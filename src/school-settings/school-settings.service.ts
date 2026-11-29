@@ -1,10 +1,11 @@
 import { Injectable, Inject, OnModuleInit } from '@nestjs/common';
 import { CACHE_MANAGER } from '@nestjs/cache-manager';
 import type { Cache } from 'cache-manager';
+import * as fs from 'fs';
+import * as path from 'path';
 import { SchoolSettingRepository } from './school-setting.repository';
 import { UpdateSchoolSettingDto } from './dto/update-school-setting.dto';
 import { UpdatePartialSettingDto } from './dto/update-partial-setting.dto';
-import { PaginationQueryDto } from '../common/dto/pagination-query.dto';
 import { transformMediaUrlsToRelative } from '../uploads/utils';
 
 @Injectable()
@@ -12,37 +13,74 @@ export class SchoolSettingsService implements OnModuleInit {
   constructor(
     private readonly schoolSettingRepository: SchoolSettingRepository,
     @Inject(CACHE_MANAGER) private readonly cacheManager: Cache,
-  ) {}
+  ) { }
 
   async onModuleInit() {
     try {
-      const active = await this.schoolSettingRepository.findActive();
-      if (active && (!active.status || active.status !== 'Active')) {
-        await this.schoolSettingRepository.update(active._id.toString(), { status: 'Active' });
-      }
+      await this.ensureSingleRecord();
     } catch (err) {
       console.warn('[SchoolSettingsService.onModuleInit] Warning:', err);
     }
   }
 
-  async findAll(queryDto: PaginationQueryDto = {}, category?: string, status?: string) {
-    const additionalFilter: Record<string, any> = {
-      key: { $nin: ['site_logo', 'certified_board', 'trust_board', 'academic_partner'] },
-    };
-    if (category && category !== 'All') additionalFilter.category = category;
-    if (status && status !== 'All') {
-      const st = String(status).toLowerCase();
-      additionalFilter.status = st === 'active' ? 'Active' : st === 'inactive' ? 'Inactive' : status;
+  async ensureSingleRecord() {
+    const existing = await this.schoolSettingRepository.findActive();
+    if (existing) {
+      if (existing.key !== 'site_datasource' || existing.status !== 'Active') {
+        await this.schoolSettingRepository.update(existing._id.toString(), {
+          key: 'site_datasource',
+          status: 'Active',
+        });
+      }
+      // Purge any extraneous records to ensure exactly one record exists
+      await this.schoolSettingRepository.purgeExcept(existing._id.toString());
+      return;
     }
 
-    return this.schoolSettingRepository.findAll(
-      queryDto,
-      ['key', 'category', 'description'],
-      additionalFilter,
-    );
+    // Initialize single record if absent by loading the default template
+    let initialValue: any = {};
+    try {
+      const candidates = [
+        path.join(process.cwd(), 'public', 'collections', 'schoolsettings.json'),
+        path.join(process.cwd(), 'public', 'cloud-datasource.json'),
+        path.join(process.cwd(), '..', 'indian-public-school-app', 'public', 'collections', 'schoolsettings.json'),
+      ];
+      for (const p of candidates) {
+        if (fs.existsSync(p)) {
+          initialValue = JSON.parse(fs.readFileSync(p, 'utf8'));
+          break;
+        }
+      }
+    } catch {
+      initialValue = {};
+    }
+
+    await this.schoolSettingRepository.create({
+      key: 'site_datasource',
+      category: 'Content',
+      description: 'Home - Global school configuration, branding, and layout datasource',
+      status: 'Active',
+      value: initialValue,
+    });
   }
 
-  async findActiveSetting() {
+  async findAll() {
+    const active = await this.findActiveSetting();
+    const items = active ? [active] : [];
+    return {
+      items,
+      meta: {
+        total: items.length,
+        page: 1,
+        limit: 10,
+        totalPages: 1,
+        hasNextPage: false,
+        hasPrevPage: false,
+      },
+    };
+  }
+
+  async findActiveSetting(): Promise<any> {
     const cacheKey = 'active_school_setting';
     try {
       const cached = await this.cacheManager.get(cacheKey);
@@ -64,39 +102,26 @@ export class SchoolSettingsService implements OnModuleInit {
 
   async update(id: string, dto: UpdateSchoolSettingDto) {
     const current = await this.schoolSettingRepository.findById(id);
-    if (dto.status && dto.status.toLowerCase() === 'active' && current?.key !== 'site_datasource') {
-      const cat = dto.category || current?.category;
-      await this.schoolSettingRepository.deactivateOthers(id, cat);
-    }
-    const result = await this.schoolSettingRepository.update(id, dto);
-    const key = current?.key || dto.key;
+    const targetId = current ? id : (await this.findActiveSetting())?._id?.toString() || id;
+
+    // Enforce that school setting record always remains the single site_datasource and Active
+    const safeDto: UpdateSchoolSettingDto = {
+      ...dto,
+      key: 'site_datasource',
+      status: 'Active',
+    };
+
+    const result = await this.schoolSettingRepository.update(targetId, safeDto);
 
     try {
       await this.cacheManager.del('site_datasource');
       await this.cacheManager.del('active_school_setting');
-      if (key) {
-        await this.cacheManager.del(`setting_key_${key}`);
-      }
+      await this.cacheManager.del('setting_key_site_datasource');
     } catch {
       // ignore
     }
 
     return result;
-  }
-
-  async remove(id: string) {
-    const current = await this.schoolSettingRepository.findById(id);
-    const key = current?.key;
-    try {
-      await this.cacheManager.del('site_datasource');
-      await this.cacheManager.del('active_school_setting');
-      if (key) {
-        await this.cacheManager.del(`setting_key_${key}`);
-      }
-    } catch {
-      // ignore
-    }
-    return this.schoolSettingRepository.delete(id);
   }
 
   async getDatasource(): Promise<Record<string, unknown>> {
@@ -208,7 +233,6 @@ export class SchoolSettingsService implements OnModuleInit {
       return { success: false, message: 'Invalid updates object' };
     }
 
-    // Support both direct map { hero: {...} }, { updates: {...} }, and { section: 'hero', value: {...} }
     const payload = updates.section && 'value' in updates
       ? { [updates.section]: updates.value }
       : (updates.updates && typeof updates.updates === 'object' ? updates.updates : updates);
@@ -217,7 +241,6 @@ export class SchoolSettingsService implements OnModuleInit {
     const touchedKeys: string[] = [];
 
     for (const [key, val] of Object.entries(payload)) {
-      // Sanitize any media URLs to clean relative paths so DB never stores absolute domain URLs
       const sanitizedVal = transformMediaUrlsToRelative(val);
       const { mongoPath, canonicalKey } = this.resolveSectionPath(key);
       setOps[mongoPath] = sanitizedVal;
