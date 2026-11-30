@@ -23,6 +23,19 @@ export class News {
   @Prop({ required: false, trim: true, default: '' })
   attachmentUrl?: string;
 
+  @Prop({
+    type: String,
+    enum: ['Active', 'Inactive', 'active', 'inactive'],
+    default: 'Inactive',
+    set: (v: string) => {
+      if (!v) return 'Inactive';
+      const clean = v.trim().toLowerCase();
+      return clean === 'active' ? 'Active' : 'Inactive';
+    },
+    index: true,
+  })
+  status!: string;
+
   @Prop({ default: Date.now })
   createdAt!: Date;
 }

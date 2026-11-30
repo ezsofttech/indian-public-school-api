@@ -1,5 +1,5 @@
-import { ApiProperty } from '@nestjs/swagger';
-import { IsNotEmpty, IsOptional, IsString } from 'class-validator';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { IsIn, IsNotEmpty, IsOptional, IsString } from 'class-validator';
 
 export class CreateNewsDto {
   @ApiProperty({ example: 'Admission Open 2026-27' })
@@ -16,5 +16,16 @@ export class CreateNewsDto {
   @IsString()
   @IsOptional()
   attachmentUrl?: string;
+
+  @ApiPropertyOptional({
+    example: 'Inactive',
+    enum: ['Active', 'Inactive', 'active', 'inactive'],
+    default: 'Inactive',
+    description: 'Publication status of the news item (defaults to Inactive)',
+  })
+  @IsString()
+  @IsOptional()
+  @IsIn(['Active', 'Inactive', 'active', 'inactive'])
+  status?: string;
 }
 

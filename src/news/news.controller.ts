@@ -9,7 +9,7 @@ import {
   Query,
   UseGuards,
 } from '@nestjs/common';
-import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import { ApiBearerAuth, ApiOperation, ApiQuery, ApiTags } from '@nestjs/swagger';
 import { PaginationQueryDto } from '../common/dto/pagination-query.dto';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { CreateNewsDto } from './dto/create-news.dto';
@@ -29,10 +29,20 @@ export class NewsController {
     return this.newsService.create(createNewsDto);
   }
 
+  @Get('active')
+  @ApiOperation({ summary: 'Get active news items for public website' })
+  findActive() {
+    return this.newsService.findActive();
+  }
+
   @Get()
   @ApiOperation({ summary: 'List news with search, filter, and pagination' })
-  findAll(@Query() queryDto: PaginationQueryDto = {}) {
-    return this.newsService.findAll(queryDto);
+  @ApiQuery({ name: 'status', required: false, type: String, description: 'Filter by status (Active / Inactive)' })
+  findAll(
+    @Query() queryDto: PaginationQueryDto = {},
+    @Query('status') status?: string,
+  ) {
+    return this.newsService.findAll(queryDto, status);
   }
 
   @Get(':id')
