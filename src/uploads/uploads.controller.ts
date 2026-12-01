@@ -51,9 +51,12 @@ export class UploadsController {
     @Body('folder') folder?: string,
     @Body('directory') directory?: string,
     @Body('altText') altText?: string,
+    @Query('folder') queryFolder?: string,
+    @Query('album') queryAlbum?: string,
   ) {
-    const targetFolder = (folder || directory || '').trim();
-    return this.uploadsService.upload(file, album, altText, targetFolder || undefined);
+    const targetFolder = (folder || directory || queryFolder || '').trim();
+    const targetAlbum = (album || queryAlbum || '').trim() || undefined;
+    return this.uploadsService.upload(file, targetAlbum, altText, targetFolder || undefined);
   }
 
   @Post('public')
@@ -65,17 +68,21 @@ export class UploadsController {
     @Body('album') album?: string,
     @Body('folder') folder?: string,
     @Body('altText') altText?: string,
+    @Query('folder') queryFolder?: string,
+    @Query('album') queryAlbum?: string,
   ) {
     const rootFolder = getCloudinaryRootFolder();
     const defaultFolder = rootFolder.toLowerCase().endsWith('/assets')
       ? `${rootFolder}/Documents/Admission`
       : `${rootFolder}/assets/Documents/Admission`;
+    const resolvedFolder = (folder || queryFolder || '').trim() || defaultFolder;
+    const resolvedAlbum = (album || queryAlbum || '').trim() || 'AdmissionDocuments';
 
     return this.uploadsService.upload(
       file,
-      album || 'AdmissionDocuments',
+      resolvedAlbum,
       altText,
-      folder || defaultFolder,
+      resolvedFolder,
     );
   }
 

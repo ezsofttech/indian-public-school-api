@@ -13,6 +13,7 @@ import {
   toRelativeMediaPath,
   toFullMediaUrl,
   getCloudinaryRootFolder,
+  validateUploadFileSize,
 } from './utils';
 import { FileCompressorService } from './services/file-compressor.service';
 import { MulterFile } from '../common/interfaces/multer.interface';
@@ -161,6 +162,9 @@ export class UploadsService {
       .replace(new RegExp(`^${escapedAssetsPrefix}/${escapedAssetsPrefix}`, 'gi'), assetsPrefix)
       .replace(/\/assets\/assets\//gi, '/assets/')
       .replace(/^assets\/assets\//gi, 'assets/');
+
+    // Enforce upload size limits (<= 500 KB for Student/Staff profile images, <= 5 MB for other images, <= 50 MB for videos)
+    validateUploadFileSize(processedFile, targetFolder);
 
     let result: import('./strategies/storage-strategy.interface').UploadResult;
 

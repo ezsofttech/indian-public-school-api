@@ -2,7 +2,12 @@ import { Injectable, Logger, BadRequestException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import * as crypto from 'crypto';
 import { IStorageStrategy, UploadResult } from './storage-strategy.interface';
-import { formatFileSizeErrorMessage, toRelativeMediaPath, getCloudinaryRootFolder } from '../utils';
+import {
+  formatFileSizeErrorMessage,
+  toRelativeMediaPath,
+  getCloudinaryRootFolder,
+  validateUploadFileSize,
+} from '../utils';
 import { MulterFile } from '../../common/interfaces/multer.interface';
 
 @Injectable()
@@ -64,6 +69,8 @@ export class CloudinaryStorageStrategy implements IStorageStrategy {
     if (!file || !file.buffer || file.buffer.length === 0) {
       throw new BadRequestException('Empty file or missing file buffer provided');
     }
+
+    validateUploadFileSize(file, resolvedFolder);
 
     const isPdf =
       file.mimetype === 'application/pdf' ||
