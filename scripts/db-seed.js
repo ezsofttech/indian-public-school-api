@@ -10,20 +10,21 @@ const mongoUri =
 
 const rootDir = process.cwd();
 const datasourcePath = path.join(rootDir, 'public', 'cloud-datasource.json');
+const schoolsettingsPath = path.join(rootDir, 'public', 'collections', 'schoolsettings.json');
 const menuitemsPath = path.join(rootDir, 'public', 'collections', 'menuitems.json');
 
-const adminEmail = process.env.DEFAULT_ADMIN_EMAIL || 'admin.ips@gmail.com';
+const adminEmail = (process.env.DEFAULT_ADMIN_EMAIL || 'admin.ips@gmail.com').toLowerCase().trim();
 const adminPassword = process.env.DEFAULT_ADMIN_PASSWORD || 'Admin@Ips';
 
 const defaultMenuItems = [
-  { menuId: 'home', title: 'Home', targetUrl: '/', icon: 'Home', order: 1, level: 1 },
-  { menuId: 'about-us', title: 'About Us', targetUrl: '/about', icon: 'Building', order: 2, level: 1 },
-  { menuId: 'academics', title: 'Academics', targetUrl: '/academic/courses-offered', icon: 'BookOpen', order: 3, level: 1 },
-  { menuId: 'admissions', title: 'Admissions', targetUrl: '/admissions/policy', icon: 'FileText', order: 4, level: 1 },
-  { menuId: 'infrastructure', title: 'Infrastructure', targetUrl: '/infrastructure', icon: 'Trees', order: 5, level: 1 },
-  { menuId: 'press-release', title: 'Media & News', targetUrl: '/press-release', icon: 'Newspaper', order: 6, level: 1 },
-  { menuId: 'careers', title: 'Careers', targetUrl: '/careers', icon: 'Briefcase', order: 7, level: 1 },
-  { menuId: 'contact-us', title: 'Contact Us', targetUrl: '/contact-us', icon: 'Phone', order: 8, level: 1 },
+  { menuId: 'home', title: 'Home', slug: 'home', targetUrl: '/', icon: 'Home', order: 1, level: 1 },
+  { menuId: 'about-us', title: 'About Us', slug: 'about-us', targetUrl: '/about', icon: 'Building', order: 2, level: 1 },
+  { menuId: 'academics', title: 'Academics', slug: 'academics', targetUrl: '/academic/courses-offered', icon: 'BookOpen', order: 3, level: 1 },
+  { menuId: 'admissions', title: 'Admissions', slug: 'admissions', targetUrl: '/admissions/policy', icon: 'FileText', order: 4, level: 1 },
+  { menuId: 'infrastructure', title: 'Infrastructure', slug: 'infrastructure', targetUrl: '/infrastructure', icon: 'Trees', order: 5, level: 1 },
+  { menuId: 'press-release', title: 'Media & News', slug: 'press-release', targetUrl: '/press-release', icon: 'Newspaper', order: 6, level: 1 },
+  { menuId: 'careers', title: 'Careers', slug: 'careers', targetUrl: '/careers', icon: 'Briefcase', order: 7, level: 1 },
+  { menuId: 'contact-us', title: 'Contact Us', slug: 'contact-us', targetUrl: '/contact-us', icon: 'Phone', order: 8, level: 1 },
 ];
 
 const defaultLogoSetting = {
@@ -40,27 +41,147 @@ function generatePublicId(prefix) {
   return `${prefix}-${timestamp}-${random}`;
 }
 
+/**
+ * Ensures collection structures and indexes exist for all application schemas.
+ */
+async function ensureSchemaStructures(database) {
+  const existingColsCursor = await database.listCollections();
+  const existingNames = new Set((await existingColsCursor.toArray()).map((c) => c.name));
 
-const initialSampleReviews = [
-  {
-    publicId: generatePublicId('REV'),
-    reviewerName: 'Dr. Rajesh Sharma',
-    reviewerRole: 'Parent of Class 8 Student',
-    rating: 5,
-    reviewText: 'Indian Public School provides a remarkable blend of rigorous academics and holistic extracurricular development. The teachers are genuinely dedicated to every child’s growth.',
-    isApproved: true,
-    createdAt: new Date(),
-  },
-  {
-    publicId: generatePublicId('REV') + '-2',
-    reviewerName: 'Meenakshi Iyer',
-    reviewerRole: 'Parent of Class 5 Student',
-    rating: 5,
-    reviewText: 'The campus infrastructure, smart classrooms, and sports facilities are outstanding. My daughter loves going to school every single day.',
-    isApproved: true,
-    createdAt: new Date(Date.now() - 5 * 24 * 60 * 60 * 1000),
-  },
-];
+  const schemaDefinitions = [
+    {
+      name: 'users',
+      indexes: [
+        { key: { email: 1 }, options: { unique: true } },
+        { key: { publicId: 1 }, options: { unique: true } },
+      ],
+    },
+    {
+      name: 'schoolsettings',
+      indexes: [
+        { key: { key: 1 }, options: { unique: true } },
+      ],
+    },
+    {
+      name: 'menuitems',
+      indexes: [
+        { key: { menuId: 1 }, options: { unique: true } },
+        { key: { parentId: 1 }, options: {} },
+        { key: { order: 1 }, options: {} },
+      ],
+    },
+    {
+      name: 'pages',
+      indexes: [
+        { key: { publicId: 1 }, options: { unique: true } },
+        { key: { slug: 1 }, options: {} },
+      ],
+    },
+    {
+      name: 'news',
+      indexes: [
+        { key: { publicId: 1 }, options: { unique: true } },
+        { key: { createdAt: -1 }, options: {} },
+      ],
+    },
+    {
+      name: 'galleries',
+      indexes: [
+        { key: { publicId: 1 }, options: { unique: true, sparse: true } },
+        { key: { directory: 1 }, options: {} },
+        { key: { eventType: 1 }, options: {} },
+      ],
+    },
+    {
+      name: 'reviews',
+      indexes: [
+        { key: { publicId: 1 }, options: { unique: true } },
+        { key: { isApproved: 1 }, options: {} },
+      ],
+    },
+    {
+      name: 'students',
+      indexes: [
+        { key: { publicId: 1 }, options: { unique: true } },
+        { key: { studentId: 1 }, options: { unique: true } },
+      ],
+    },
+    {
+      name: 'staffs',
+      indexes: [
+        { key: { publicId: 1 }, options: { unique: true } },
+        { key: { employeeId: 1 }, options: { unique: true } },
+        { key: { email: 1 }, options: { unique: true } },
+      ],
+    },
+    {
+      name: 'inquiries',
+      indexes: [
+        { key: { publicId: 1 }, options: { unique: true } },
+        { key: { status: 1 }, options: {} },
+      ],
+    },
+    {
+      name: 'careerposts',
+      indexes: [
+        { key: { createdAt: -1 }, options: {} },
+      ],
+    },
+    {
+      name: 'careerapplications',
+      indexes: [
+        { key: { postId: 1 }, options: {} },
+      ],
+    },
+    {
+      name: 'publicdisclosuresections',
+      indexes: [
+        { key: { publicId: 1 }, options: { unique: true } },
+        { key: { sectionKey: 1 }, options: { unique: true } },
+      ],
+    },
+    {
+      name: 'publicdisclosureconfigs',
+      indexes: [
+        { key: { key: 1 }, options: { unique: true } },
+      ],
+    },
+    {
+      name: 'themes',
+      indexes: [
+        { key: { slug: 1 }, options: { unique: true } },
+      ],
+    },
+    {
+      name: 'notifications',
+      indexes: [
+        { key: { publicId: 1 }, options: { unique: true } },
+        { key: { read: 1 }, options: {} },
+      ],
+    },
+  ];
+
+  for (const schema of schemaDefinitions) {
+    if (!existingNames.has(schema.name)) {
+      try {
+        await database.createCollection(schema.name);
+        console.log(`[db:seed] Created collection: ${schema.name}`);
+      } catch {
+        // collection might already exist
+      }
+    }
+    const col = database.collection(schema.name);
+    for (const idx of schema.indexes) {
+      try {
+        await col.createIndex(idx.key, idx.options);
+      } catch {
+        // Index already exists
+      }
+    }
+  }
+
+  console.log(`[db:seed] Verified schema structures and indexes for ${schemaDefinitions.length} collections.`);
+}
 
 async function main() {
   console.log('=== [db:seed] Starting Initial Database Seeding ===');
@@ -69,41 +190,67 @@ async function main() {
   const database = mongoose.connection.db;
   console.log('Connected to MongoDB successfully.');
 
-  // 1. Seed Super Admin User (preserves user's exact auth credentials)
+  // 1. Build and ensure collection structures for all schemas
+  await ensureSchemaStructures(database);
+
+  // 2. Seed / Sync Super Admin Credential (dynamic bcrypt hash, basic clean fields)
   const usersCol = database.collection('users');
-  const existingUser = await usersCol.findOne({ email: adminEmail.toLowerCase().trim() });
+  const passwordHash = await bcrypt.hash(adminPassword, 10);
+  const existingUser = await usersCol.findOne({ email: adminEmail });
+
   if (!existingUser) {
     await usersCol.insertOne({
-      _id: new mongoose.Types.ObjectId('6aa8aac2d8e8f8ffe666eded'),
-      email: 'admin.ips@gmail.com',
-      allowedModules: ['*'],
-      createdAt: new Date('2026-09-15T02:17:38.268Z'),
-      lastLoginAt: new Date('2026-10-14T06:25:30.197Z'),
+      publicId: generatePublicId('USR'),
+      email: adminEmail,
       name: 'Super Admin',
-      parentId: null,
-      passwordHash: '$2b$10$3PYdDsgoPtbrj3PcmPWQde0/4MZ/mjOxzWn9IXDyUCEp.ycdi5xie',
-      publicId: 'USR-MU21KPGC-73J3N',
+      passwordHash,
       role: 'Super Admin',
+      allowedModules: ['*'],
       status: 'ACTIVE',
-      updatedAt: new Date('2026-10-14T09:52:41.892Z'),
+      createdAt: new Date(),
+      updatedAt: new Date(),
     });
-    console.log(`[db:seed] Admin User Seeded: ${adminEmail}`);
+    console.log(`[db:seed] Super Admin Created: ${adminEmail}`);
   } else {
-    console.log(
-      `[db:seed] Admin User Auth Preserved: ${adminEmail} (${existingUser.publicId || 'USR-MU21KPGC-73J3N'})`,
+    await usersCol.updateOne(
+      { _id: existingUser._id },
+      {
+        $set: {
+          passwordHash,
+          role: 'Super Admin',
+          allowedModules: ['*'],
+          status: 'ACTIVE',
+          updatedAt: new Date(),
+        },
+      },
     );
+    console.log(`[db:seed] Super Admin Synced: ${adminEmail}`);
   }
 
-  // 2. Seed site_logo setting
+  // 3. Seed Single School Setting (site_datasource) strictly
   const settingsCol = database.collection('schoolsettings');
+  const targetPath = fs.existsSync(schoolsettingsPath) ? schoolsettingsPath : datasourcePath;
+  let datasource = {};
+  if (fs.existsSync(targetPath)) {
+    try {
+      datasource = JSON.parse(fs.readFileSync(targetPath, 'utf8'));
+    } catch (err) {
+      console.warn('[db:seed] Warning loading datasource:', err.message);
+    }
+  }
+
+  if (!datasource.site_logo) {
+    datasource.site_logo = defaultLogoSetting;
+  }
+
   await settingsCol.updateOne(
-    { key: 'site_logo' },
+    { key: 'site_datasource' },
     {
       $set: {
-        key: 'site_logo',
-        category: 'Branding',
-        value: defaultLogoSetting,
-        description: 'Official School Header and Footer Logo branding setting',
+        key: 'site_datasource',
+        category: 'Content',
+        value: datasource,
+        description: 'Home - Public Indian Public School website datasource',
         status: 'Active',
         updatedAt: new Date(),
       },
@@ -111,81 +258,57 @@ async function main() {
     },
     { upsert: true },
   );
-  console.log('[db:seed] School Branding (site_logo) Seeded.');
 
-  // 3. Seed site_datasource from schoolsettings.json if exists
-  const schoolsettingsPath = path.join(rootDir, 'public', 'collections', 'schoolsettings.json');
-  const targetPath = fs.existsSync(schoolsettingsPath) ? schoolsettingsPath : datasourcePath;
-  if (fs.existsSync(targetPath)) {
-    try {
-      const datasource = JSON.parse(fs.readFileSync(targetPath, 'utf8'));
-      await settingsCol.updateOne(
-        { key: 'site_datasource' },
-        {
-          $set: {
-            key: 'site_datasource',
-            category: 'Content',
-            value: datasource,
-            description: 'Public Indian Public School website datasource',
-            status: 'Active',
-            updatedAt: new Date(),
-          },
-          $setOnInsert: { createdAt: new Date() },
-        },
-        { upsert: true },
-      );
-      console.log('[db:seed] Core Site Datasource Seeded.');
-    } catch (err) {
-      console.warn('[db:seed] Warning loading datasource:', err.message);
-    }
-  }
+  // Enforce strictly 1 record in schoolsettings collection
+  await settingsCol.deleteMany({ key: { $ne: 'site_datasource' } });
+  console.log('[db:seed] Core Site Datasource Seeded (Single Record Enforced).');
 
-  // 4. Seed Core Menu Items (preserves canonical _id to maintain 3-level hierarchy)
+  // 4. Seed Core Menu Items navigation structure (if collection is empty or initialized)
   const menuCol = database.collection('menuitems');
-  let itemsToSeed = defaultMenuItems;
-  if (fs.existsSync(menuitemsPath)) {
-    try {
-      const fileItems = JSON.parse(fs.readFileSync(menuitemsPath, 'utf8'));
-      if (Array.isArray(fileItems) && fileItems.length > 0) {
-        itemsToSeed = fileItems;
-      }
-    } catch {}
-  }
+  const existingMenuCount = await menuCol.countDocuments({});
 
-  // Clear and insert with canonical _ids and parentIds to prevent broken hierarchy
-  await menuCol.deleteMany({});
-  const menuDocsToInsert = itemsToSeed.map((item) => {
-    const copy = { ...item };
-    const mongoId = item._id && mongoose.Types.ObjectId.isValid(String(item._id))
-      ? new mongoose.Types.ObjectId(String(item._id))
-      : undefined;
-    delete copy._id;
-    if (copy.__v !== undefined) delete copy.__v;
-    if (copy.parentId && mongoose.Types.ObjectId.isValid(String(copy.parentId))) {
-      copy.parentId = new mongoose.Types.ObjectId(String(copy.parentId));
-    } else {
-      copy.parentId = null;
+  if (existingMenuCount === 0) {
+    let itemsToSeed = defaultMenuItems;
+    if (fs.existsSync(menuitemsPath)) {
+      try {
+        const fileItems = JSON.parse(fs.readFileSync(menuitemsPath, 'utf8'));
+        if (Array.isArray(fileItems) && fileItems.length > 0) {
+          itemsToSeed = fileItems;
+        }
+      } catch {}
     }
-    if (copy.createdAt) copy.createdAt = new Date(copy.createdAt);
-    if (copy.updatedAt) copy.updatedAt = new Date(copy.updatedAt);
-    return {
-      ...(mongoId ? { _id: mongoId } : {}),
-      ...copy,
-      category: copy.category || 'Header',
-      isPublished: copy.isPublished !== false,
-    };
-  });
-  await menuCol.insertMany(menuDocsToInsert);
-  console.log(`[db:seed] Seeded ${menuDocsToInsert.length} Menu Items with 3-level hierarchy.`);
 
+    const menuDocsToInsert = itemsToSeed.map((item) => {
+      const copy = { ...item };
+      const mongoId = item._id && mongoose.Types.ObjectId.isValid(String(item._id))
+        ? new mongoose.Types.ObjectId(String(item._id))
+        : undefined;
+      delete copy._id;
+      if (copy.__v !== undefined) delete copy.__v;
+      if (copy.parentId && mongoose.Types.ObjectId.isValid(String(copy.parentId))) {
+        copy.parentId = new mongoose.Types.ObjectId(String(copy.parentId));
+      } else {
+        copy.parentId = null;
+      }
+      return {
+        ...(mongoId ? { _id: mongoId } : {}),
+        ...copy,
+        publicId: copy.publicId || generatePublicId('MENU'),
+        category: copy.category || 'Header',
+        isPublished: copy.isPublished !== false,
+        createdAt: copy.createdAt ? new Date(copy.createdAt) : new Date(),
+        updatedAt: copy.updatedAt ? new Date(copy.updatedAt) : new Date(),
+      };
+    });
 
-  // 6. Seed sample Reviews if collection is empty
-  const reviewsCol = database.collection('reviews');
-  const reviewsCount = await reviewsCol.countDocuments({});
-  if (reviewsCount === 0) {
-    await reviewsCol.insertMany(initialSampleReviews);
-    console.log(`[db:seed] Seeded ${initialSampleReviews.length} initial testimonials/reviews.`);
+    await menuCol.insertMany(menuDocsToInsert);
+    console.log(`[db:seed] Initialized ${menuDocsToInsert.length} Core Menu Navigation Items.`);
+  } else {
+    console.log(`[db:seed] Menu Items Preserved (${existingMenuCount} existing items).`);
   }
+
+  // All other collections (students, staff, inquiries, news, reviews, gallery, pages, careers, etc.)
+  // are guaranteed to have their schema and indexes built, with ZERO fake/dummy data.
 
   console.log('\n========================================');
   console.log('   IPS Database Initial Seeding Done!   ');

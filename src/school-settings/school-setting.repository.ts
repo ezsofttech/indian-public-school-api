@@ -13,43 +13,18 @@ export class SchoolSettingRepository extends BaseRepository<SchoolSettingDocumen
     super(schoolSettingModel);
   }
 
-  async findByKey(key: string): Promise<SchoolSettingDocument | null> {
-    return this.schoolSettingModel.findOne({ key }).lean().exec() as any;
-  }
-
   async findActive(): Promise<SchoolSettingDocument | null> {
-    const activeDs = await this.schoolSettingModel.findOne({ key: 'site_datasource', status: 'Active' }).lean().exec();
+    const activeDs = await this.schoolSettingModel.findOne({ key: 'site_datasource' }).lean().exec();
     if (activeDs) return activeDs as any;
 
-    const ds = await this.schoolSettingModel.findOne({ key: 'site_datasource' }).lean().exec();
-    if (ds) return ds as any;
-
-    const active = await this.schoolSettingModel.findOne({ status: 'Active' }).lean().exec();
-    if (active) return active as any;
+    const anySetting = await this.schoolSettingModel.findOne().lean().exec();
+    if (anySetting) return anySetting as any;
 
     return null;
   }
 
-  async deactivateOthers(excludeId?: string, category?: string): Promise<any> {
-    const query: any = { key: { $ne: 'site_datasource' } };
-    if (excludeId) {
-      query._id = { $ne: excludeId };
-    }
-    if (category) {
-      query.category = category;
-    }
-    return this.schoolSettingModel.updateMany(query, { $set: { status: 'Inactive' } }).exec();
-  }
-
-  async deactivateOthersByKey(excludeKey?: string, category?: string): Promise<any> {
-    const query: any = { key: { $ne: 'site_datasource' } };
-    if (excludeKey) {
-      query.key = { $nin: [excludeKey, 'site_datasource'] };
-    }
-    if (category) {
-      query.category = category;
-    }
-    return this.schoolSettingModel.updateMany(query, { $set: { status: 'Inactive' } }).exec();
+  async purgeExcept(keepId: string): Promise<any> {
+    return this.schoolSettingModel.deleteMany({ _id: { $ne: keepId } }).exec();
   }
 
   async updatePartialByKey(key: string, setOps: Record<string, any>): Promise<any> {

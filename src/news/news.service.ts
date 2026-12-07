@@ -31,13 +31,16 @@ export class NewsService {
     if (!payload.redirectUrl && payload.attachmentUrl) {
       payload.redirectUrl = payload.attachmentUrl;
     }
+    if (!payload.status) {
+      payload.status = 'Inactive';
+    }
     const created = await this.newsRepository.create(payload);
     await this.invalidateNewsCache();
     return created;
   }
 
-  async findAll(queryDto: PaginationQueryDto = {}) {
-    const cacheKey = `news_list_${JSON.stringify(queryDto)}`;
+  async findAll(queryDto: PaginationQueryDto = {}, status?: string) {
+    const cacheKey = `news_list_${JSON.stringify(queryDto)}_${status || ''}`;
     try {
       const cached = await this.cacheManager.get(cacheKey);
       if (cached) return cached;
@@ -45,7 +48,19 @@ export class NewsService {
       // ignore
     }
 
-    const res = await this.newsRepository.findAll(queryDto, ['title', 'redirectUrl', 'attachmentUrl']);
+    const additionalFilter: Record<string, any> = {};
+    if (status && status !== 'All' && status !== 'all') {
+      const isAct = status.toLowerCase() === 'active';
+      additionalFilter.status = isAct
+        ? { $in: ['Active', 'active'] }
+        : { $in: ['Inactive', 'inactive'] };
+    }
+
+    const res = await this.newsRepository.findAll(
+      queryDto,
+      ['title', 'redirectUrl', 'attachmentUrl'],
+      additionalFilter,
+    );
     try {
       this.cacheKeys.add(cacheKey);
       await this.cacheManager.set(cacheKey, res, 60 * 1000);
@@ -53,6 +68,10 @@ export class NewsService {
       // ignore
     }
     return res;
+  }
+
+  async findActive() {
+    return this.findAll({ limit: 100, page: 1, sortOrder: 'desc' }, 'Active');
   }
 
   async findOne(id: string) {
