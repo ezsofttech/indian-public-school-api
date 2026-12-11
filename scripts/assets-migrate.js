@@ -17,7 +17,7 @@ Usage: npm run assets:migrate [options]
 
 Options:
   -d, --dry-run        Preview discovered files, Cloudinary destinations, and gallery DB records without writing
-  -s, --source <dir>   Custom local assets directory to scan (default: public/assets + ../school-app/public/assets)
+  -s, --source <dir>   Custom local assets directory to scan (default: public/assets + ../indian-public-school-app/public/assets)
   --no-db              Upload assets to Cloudinary without creating MongoDB gallery records
   -h, --help           Display this help guide
 `);
@@ -45,7 +45,7 @@ cloudinary.config({
 
 const root = path.resolve(__dirname, '..');
 const apiAssetsDir = path.join(root, 'public', 'assets');
-const webAssetsDir = path.resolve(root, '../school-app/public/assets');
+const webAssetsDir = path.resolve(root, '../indian-public-school-app/public/assets');
 
 const rawRootFolder = (process.env.CLOUDINARY_ROOT_FOLDER || '')
   .trim()

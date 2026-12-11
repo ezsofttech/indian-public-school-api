@@ -29,7 +29,7 @@ const rootDir = path.resolve(__dirname, '..');
 const collectionsDir = path.join(rootDir, 'public', 'collections');
 const backupDir = path.join(rootDir, 'backup');
 
-const nextAppPublicPath = path.resolve(rootDir, '../school-app/public');
+const nextAppPublicPath = path.resolve(rootDir, '../indian-public-school-app/public');
 
 function formatDocument(doc) {
   if (!doc || typeof doc !== 'object') return doc;
