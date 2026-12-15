@@ -94,6 +94,12 @@ export class UpdatePartialSettingDto {
     example: {
       enabled: true,
       imageUrl: 'https://res.cloudinary.com/ctpyyyuj/image/upload/f_auto,q_auto/ips-education/assets/Settings/Home/PopUp.jpg',
+      imageUrls: [
+        'https://res.cloudinary.com/ctpyyyuj/image/upload/f_auto,q_auto/ips-education/assets/Settings/Home/PopUp.jpg',
+      ],
+      pageTurnEnabled: true,
+      pageTurnIntervalSeconds: 4,
+      pageTurnAnimation: true,
       redirectUrl: '/admission',
       title: 'Admissions Open 2026-27',
       displayDelaySeconds: 2,

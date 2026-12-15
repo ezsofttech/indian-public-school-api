@@ -138,6 +138,24 @@ describe('MediaHelper & Cloudinary Utilities', () => {
       expect(result.targetUrl).toBe('/about');
       expect(result.linkUrl).toBe('/mandatory-disclosure');
     });
+
+    it('should expand relative media paths inside imageUrls arrays', () => {
+      const popupPayload = {
+        popupBanner: {
+          enabled: true,
+          imageUrl: '/images/popup1.jpg',
+          imageUrls: ['/images/popup1.jpg', '/images/popup2.png'],
+        },
+      };
+      const result = transformMediaPathsToFull(popupPayload);
+      expect(result.popupBanner.imageUrl).toBe(
+        'https://res.cloudinary.com/dnw7mgysa/image/upload/f_auto,q_auto/ips-education/assets/images/popup1.jpg',
+      );
+      expect(result.popupBanner.imageUrls).toEqual([
+        'https://res.cloudinary.com/dnw7mgysa/image/upload/f_auto,q_auto/ips-education/assets/images/popup1.jpg',
+        'https://res.cloudinary.com/dnw7mgysa/image/upload/f_auto,q_auto/ips-education/assets/images/popup2.png',
+      ]);
+    });
   });
 
   describe('extractCloudinaryPublicId', () => {

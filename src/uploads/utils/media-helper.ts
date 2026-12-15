@@ -345,8 +345,8 @@ export const buildCloudinaryMediaUrl = toFullMediaUrl;
 const MEDIA_FILE_EXTENSIONS = /\.(png|jpg|jpeg|gif|webp|svg|bmp|ico|avif|tiff?|heic|heif|pdf|mp4|webm|mov|avi|mkv|m4v|mp3|wav|ogg|m4a|aac|flac|doc|docx|xls|xlsx|ppt|pptx|csv|txt|rtf|zip|rar|7z)$/i;
 const PAGE_ROUTE_PATTERNS = /^\/(about|academics|admissions|contact|news|gallery|press-release|facilities|careers|rules|privacy|terms|home|campus|fees|schedule|student|staff|parent|notice|#)/i;
 const MEDIA_PROPERTY_KEYS = new Set([
-  'fileUrl', 'avatar', 'avatarUrl', 'profileImageUrl', 'marksheetUrl',
-  'imageUrl', 'photo', 'logo', 'logoUrl', 'badgeUrl',
+  'fileUrl', 'fileUrls', 'avatar', 'avatarUrl', 'profileImageUrl', 'marksheetUrl',
+  'imageUrl', 'imageUrls', 'photo', 'logo', 'logoUrl', 'badgeUrl',
   'banner', 'attachment', 'attachmentUrl',
   'resume', 'file', 'heroImage', 'thumbnail', 'coverImage', 'mediaUrl', 'icon', 'src',
 ]);
