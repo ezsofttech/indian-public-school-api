@@ -2,13 +2,23 @@ export default () => {
   const cloudName = process.env.CLOUDINARY_CLOUD_NAME ?? '';
   const rootFolder = process.env.CLOUDINARY_ROOT_FOLDER ?? '';
   const mediaBaseUrl =
-    process.env.MEDIA_BASE_URL ?? (cloudName ? `https://res.cloudinary.com/${cloudName}` : '');
+    process.env.MEDIA_BASE_URL ??
+    (cloudName ? `https://res.cloudinary.com/${cloudName}` : '');
+  const parsedCacheMaxMb = Number(process.env.CACHE_MAX_SIZE_MB);
+  const cacheMaxSizeMb =
+    Number.isFinite(parsedCacheMaxMb) && parsedCacheMaxMb > 0
+      ? parsedCacheMaxMb
+      : 512;
 
   return {
     nodeEnv: process.env.NODE_ENV ?? 'development',
     port: parseInt(process.env.PORT ?? '3000', 10),
     apiPrefix: process.env.API_PREFIX ?? 'api',
     mongodbUri: process.env.MONGODB_URI ?? 'mongodb://127.0.0.1:27017/ips_db',
+    cache: {
+      maxSizeMb: cacheMaxSizeMb,
+      maxBytes: Math.floor(cacheMaxSizeMb * 1024 * 1024),
+    },
     jwt: {
       secret: process.env.JWT_SECRET ?? 'super_secret_ips',
       expiresIn: process.env.JWT_EXPIRES_IN ?? '7d',

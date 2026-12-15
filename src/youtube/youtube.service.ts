@@ -9,13 +9,22 @@ import {
   YouTubePlaylistItem,
 } from './interfaces/youtube.interface';
 import { YouTubeQueryDto } from './dto/youtube-query.dto';
+import {
+  BoundedMemoryCacheMap,
+  DEFAULT_CACHE_MAX_BYTES,
+  globalCacheBudget,
+} from '../common/cache/bounded-memory-cache';
 
 @Injectable()
 export class YouTubeService {
   private readonly logger = new Logger(YouTubeService.name);
 
-  // In-memory caching layer
-  private inMemoryCache = new Map<string, { data: any; expiresAt: number }>();
+  // Bounded in-memory caching layer (shares overall 512 MB budget)
+  private inMemoryCache = new BoundedMemoryCacheMap<string, { data: any; expiresAt: number }>({
+    maxBytes: DEFAULT_CACHE_MAX_BYTES,
+    name: 'YouTubeInMemoryCache',
+    budget: globalCacheBudget,
+  });
 
   constructor(
     private readonly configService: ConfigService,
@@ -70,18 +79,23 @@ export class YouTubeService {
   }
 
   private async setCached(key: string, data: any, ttlSeconds = 1800): Promise<void> {
-    try {
-      if (this.cacheManager) {
+    if (this.cacheManager) {
+      try {
         await this.cacheManager.set(key, data, ttlSeconds * 1000);
+        return;
+      } catch {
+        // fallback to local bounded cache
       }
-    } catch {
-      // ignore
     }
 
-    this.inMemoryCache.set(key, {
-      data,
-      expiresAt: Date.now() + ttlSeconds * 1000,
-    });
+    this.inMemoryCache.set(
+      key,
+      {
+        data,
+        expiresAt: Date.now() + ttlSeconds * 1000,
+      },
+      ttlSeconds * 1000,
+    );
   }
 
   // ---------------- XML & RSS Helpers ----------------

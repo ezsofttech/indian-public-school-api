@@ -24,6 +24,11 @@ import { EventEmitterModule } from '@nestjs/event-emitter';
 import { CacheModule } from '@nestjs/cache-manager';
 import { NotificationsModule } from './notifications/notifications.module';
 import { YouTubeModule } from './youtube/youtube.module';
+import {
+  createBoundedKeyvStore,
+  DEFAULT_CACHE_MAX_BYTES,
+  globalCacheBudget,
+} from './common/cache/bounded-memory-cache';
 
 @Module({
   imports: [
@@ -31,9 +36,25 @@ import { YouTubeModule } from './youtube/youtube.module';
       isGlobal: true,
       load: [configuration],
     }),
-    CacheModule.register({
+    CacheModule.registerAsync({
       isGlobal: true,
-      ttl: 60 * 1000,
+      imports: [ConfigModule],
+      inject: [ConfigService],
+      useFactory: (config: ConfigService) => {
+        const maxBytes =
+          config.get<number>('cache.maxBytes') ?? DEFAULT_CACHE_MAX_BYTES;
+        globalCacheBudget.setMaxBytes(maxBytes);
+        return {
+          ttl: 60 * 1000,
+          stores: [
+            createBoundedKeyvStore({
+              maxBytes,
+              name: 'GlobalCache',
+              budget: globalCacheBudget,
+            }),
+          ],
+        };
+      },
     }),
     EventEmitterModule.forRoot(),
     MongooseModule.forRootAsync({

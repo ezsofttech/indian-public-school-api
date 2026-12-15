@@ -13,11 +13,20 @@ import {
   validateUploadFileSize,
 } from '../utils';
 import { MulterFile } from '../../common/interfaces/multer.interface';
+import {
+  BoundedMemoryCacheMap,
+  DEFAULT_CACHE_MAX_BYTES,
+  globalCacheBudget,
+} from '../../common/cache/bounded-memory-cache';
 
 @Injectable()
 export class CloudinaryStorageStrategy implements IStorageStrategy {
   private readonly logger = new Logger(CloudinaryStorageStrategy.name);
-  private cache: Map<string, { timestamp: number; data: any[] }> = new Map();
+  private cache = new BoundedMemoryCacheMap<string, { timestamp: number; data: any[] }>({
+    maxBytes: DEFAULT_CACHE_MAX_BYTES,
+    name: 'CloudinaryStrategyCache',
+    budget: globalCacheBudget,
+  });
   private readonly CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes cache to prevent hitting 500 ops/hr rate limit
   private rateLimitUntil: number = 0;
 
