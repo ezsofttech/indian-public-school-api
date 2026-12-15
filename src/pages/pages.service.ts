@@ -246,10 +246,39 @@ export class PagesService implements OnModuleInit {
     try {
       const payload: Record<string, any> = { ...updateDto };
 
-      if (!payload.slug && payload.title) {
-        payload.slug = this.generateSlug(payload.title);
+      // Strip undefined keys so partial PATCH updates (e.g. status toggles) never overwrite existing fields.
+      for (const key of Object.keys(payload)) {
+        if (payload[key] === undefined) {
+          delete payload[key];
+        }
       }
-      payload.targetUrl = this.formatTargetUrl(payload.targetUrl, payload.slug);
+
+      if ('slug' in payload) {
+        const trimmedSlug = String(payload.slug || '').trim();
+        if (trimmedSlug) {
+          payload.slug = trimmedSlug;
+        } else if (payload.title) {
+          payload.slug = this.generateSlug(payload.title);
+        } else {
+          delete payload.slug;
+        }
+      } else if (payload.title) {
+        const existing = await this.pagesRepository.findBySlugOrId(id);
+        if (!existing?.slug) {
+          payload.slug = this.generateSlug(payload.title);
+        }
+      }
+
+      if ('targetUrl' in payload) {
+        let effectiveSlug = payload.slug;
+        if (!String(payload.targetUrl || '').trim() && !effectiveSlug) {
+          const existing = await this.pagesRepository.findBySlugOrId(id);
+          effectiveSlug =
+            existing?.slug ||
+            (existing?.title ? this.generateSlug(existing.title) : '');
+        }
+        payload.targetUrl = this.formatTargetUrl(payload.targetUrl, effectiveSlug);
+      }
 
       const updated = await this.pagesRepository.update(id, payload);
       await this.invalidatePagesCache();

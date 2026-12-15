@@ -1,4 +1,5 @@
-require('dotenv/config');
+const path = require('path');
+require('dotenv').config({ path: path.resolve(__dirname, '../.env') });
 
 const readline = require('readline');
 const { v2: cloudinary } = require('cloudinary');
@@ -29,7 +30,14 @@ const shouldCleanDb = args.includes('--clean-db');
 const folderArgIndex = args.findIndex((arg) => arg === '--folder' || arg === '-f');
 const customFolder = folderArgIndex !== -1 && args[folderArgIndex + 1] ? args[folderArgIndex + 1] : null;
 
-const defaultRootFolder = (process.env.CLOUDINARY_ROOT_FOLDER || 'ips-education/assets').replace(/^\/+|\/+$/g, '');
+const rawRootFolder = (process.env.CLOUDINARY_ROOT_FOLDER || '')
+  .trim()
+  .replace(/^\/+|\/+$/g, '');
+const defaultRootFolder = !rawRootFolder
+  ? 'assets'
+  : rawRootFolder.toLowerCase().endsWith('/assets')
+    ? rawRootFolder
+    : `${rawRootFolder}/assets`;
 const targetFolder = (customFolder || defaultRootFolder).replace(/^\/+|\/+$/g, '');
 
 const RESOURCE_TYPES = ['image', 'video', 'raw'];
@@ -148,6 +156,10 @@ async function deleteResourcesForType(prefix, resourceType) {
   return totalDeleted;
 }
 
+function escapeRegex(str) {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 /**
  * Clean up MongoDB gallery records if --clean-db flag was provided
  */
@@ -160,12 +172,21 @@ async function cleanMongoDbGallery(folderPrefix) {
 
   try {
     const collection = mongoose.connection.db.collection('galleries');
-    const filter = {
-      $or: [
-        { fileUrl: { $regex: new RegExp(`res\\.cloudinary\\.com.*${folderPrefix}`, 'i') } },
-        { directory: { $regex: new RegExp(folderPrefix, 'i') } },
-      ],
-    };
+    const escapedPrefix = escapeRegex(folderPrefix);
+    const orConditions = [
+      { fileUrl: { $regex: new RegExp(`res\\.cloudinary\\.com.*${escapedPrefix}`, 'i') } },
+    ];
+
+    if (folderPrefix.toLowerCase() === defaultRootFolder.toLowerCase()) {
+      orConditions.push({ fileUrl: { $regex: /^\// } });
+    } else if (folderPrefix.toLowerCase().startsWith(`${defaultRootFolder.toLowerCase()}/`)) {
+      const subPath = folderPrefix.slice(defaultRootFolder.length + 1);
+      if (subPath) {
+        orConditions.push({ fileUrl: { $regex: new RegExp(`^/?${escapeRegex(subPath)}(?:/|$)`, 'i') } });
+      }
+    }
+
+    const filter = { $or: orConditions };
 
     const countBefore = await collection.countDocuments(filter);
     console.log(`[assets:cleanup] Found ${countBefore} gallery records referencing "${folderPrefix}".`);

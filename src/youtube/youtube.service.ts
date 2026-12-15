@@ -298,7 +298,28 @@ export class YouTubeService {
             return channelInfo;
           }
         } else {
-          this.logger.warn(`YouTube Channel API returned status ${res.status}`);
+          const errorBody = await res.text();
+          let errorDetails = '';
+          try {
+            const errorJson = JSON.parse(errorBody) as {
+              error?: {
+                message?: string;
+                errors?: Array<{ reason?: string }>;
+              };
+            };
+            errorDetails = [
+              errorJson.error?.errors?.[0]?.reason,
+              errorJson.error?.message,
+            ]
+              .filter(Boolean)
+              .join(': ');
+          } catch {
+            // The status remains useful when the provider response is not JSON.
+          }
+
+          this.logger.warn(
+            `YouTube Channel API returned status ${res.status}${errorDetails ? ` (${errorDetails})` : ''}; continuing with HTML fallback`,
+          );
         }
       } catch (err: any) {
         this.logger.warn(`Failed to fetch channel from YouTube API: ${err.message}`);

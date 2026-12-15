@@ -15,22 +15,32 @@ cloudinary.config({
   api_secret: process.env.CLOUDINARY_API_SECRET
 });
 
+const rawRootFolder = (process.env.CLOUDINARY_ROOT_FOLDER || '').trim().replace(/^\/+|\/+$/g, '');
+const assetsPrefix = !rawRootFolder
+  ? 'assets'
+  : rawRootFolder.toLowerCase().endsWith('/assets')
+    ? rawRootFolder
+    : `${rawRootFolder}/assets`;
+
 async function syncAllPdfs() {
-  console.log('Fetching all raw documents in ips-education/assets/Documents...');
+  const prefixes = [`${assetsPrefix}/pdfs`, `${assetsPrefix}/documents`];
+  console.log(`Fetching all raw PDFs in ${prefixes.join(', ')}...`);
   try {
     const resources = [];
-    let nextCursor;
-    do {
-      const res = await cloudinary.api.resources({
-        type: 'upload',
-        resource_type: 'raw',
-        prefix: 'ips-education/assets/Documents',
-        max_results: 100,
-        ...(nextCursor ? { next_cursor: nextCursor } : {}),
-      });
-      resources.push(...(res.resources || []));
-      nextCursor = res.next_cursor;
-    } while (nextCursor);
+    for (const prefix of prefixes) {
+      let nextCursor;
+      do {
+        const res = await cloudinary.api.resources({
+          type: 'upload',
+          resource_type: 'raw',
+          prefix,
+          max_results: 100,
+          ...(nextCursor ? { next_cursor: nextCursor } : {}),
+        });
+        resources.push(...(res.resources || []));
+        nextCursor = res.next_cursor;
+      } while (nextCursor);
+    }
 
     console.log(`Found ${resources.length} raw documents.`);
 
@@ -39,8 +49,7 @@ async function syncAllPdfs() {
         continue;
       }
 
-      // Desired public_id under image resource_type
-      // E.g. ips-education/assets/Documents/ADMISSION_FORM (without .pdf extension, format: 'pdf')
+      // Desired public_id under image resource_type (without .pdf extension, format: 'pdf')
       let targetPublicId = r.public_id.replace(/\.pdf$/i, '');
 
       console.log(`Syncing ${r.public_id} -> image resource ${targetPublicId}...`);

@@ -36,7 +36,6 @@ jest.mock('@nestjs/event-emitter', () => {
 
 import { Test, TestingModule } from '@nestjs/testing';
 const getModelToken = (model: string) => `${model}Model`;
-const getConnectionToken = () => 'DatabaseConnection';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { PublicDisclosureService } from './public-disclosure.service';
 import { PublicDisclosureRepository } from './public-disclosure.repository';
@@ -53,7 +52,6 @@ describe('PublicDisclosureService with Event-Based Fallback', () => {
   let mockRepository: any;
   let mockUploadsService: any;
   let mockSectionModel: any;
-  let mockConnection: any;
   let mockEventEmitter: any;
 
   beforeEach(async () => {
@@ -94,12 +92,6 @@ describe('PublicDisclosureService with Event-Based Fallback', () => {
     });
     mockSectionModel.insertMany = jest.fn().mockResolvedValue([]);
 
-    mockConnection = {
-      startSession: jest
-        .fn()
-        .mockRejectedValue(new Error('No replica set in test')),
-    };
-
     mockEventEmitter = {
       emit: jest.fn(),
     };
@@ -125,10 +117,6 @@ describe('PublicDisclosureService with Event-Based Fallback', () => {
             findOne: jest.fn().mockReturnValue({ exec: jest.fn().mockResolvedValue(null) }),
             findOneAndUpdate: jest.fn().mockReturnValue({ exec: jest.fn().mockResolvedValue(null) }),
           },
-        },
-        {
-          provide: getConnectionToken(),
-          useValue: mockConnection,
         },
         {
           provide: EventEmitter2,
@@ -917,6 +905,132 @@ describe('PublicDisclosureService with Event-Based Fallback', () => {
       expect(sec1.items[0].srNo).toBe(1);
       expect(sec1.items[1].srNo).toBe(2);
       expect(sec2.items[0].srNo).toBe(1);
+    });
+
+    it('should return empty sections without auto-seeding hardcoded records when DB is empty', async () => {
+      mockRepository.findAllOrdered.mockResolvedValue([]);
+      mockSectionModel.insertMany = jest.fn();
+
+      const result = await service.findAll(false);
+
+      expect(result).toEqual([]);
+      expect(mockSectionModel.insertMany).not.toHaveBeenCalled();
+    });
+
+    it('should return empty config defaults without inserting hardcoded school values when DB has no config', async () => {
+      const result = await service.getConfig();
+
+      expect(result).toEqual({
+        affiliationNo: '',
+        schoolCode: '',
+        showNotice: false,
+        complianceNote: '',
+      });
+    });
+
+    it('should execute createSection and updateSection without MongoDB transaction sessions (standalone safe)', async () => {
+      mockRepository.findBySectionKey.mockResolvedValue(null);
+
+      await service.createSection({
+        sectionTitle: 'Standalone Section',
+        items: [{ title: 'Item 1', detail: 'Detail 1' }],
+      } as any);
+
+      const createdInstance = mockSectionModel.mock.results[0].value;
+      expect(createdInstance.save).toHaveBeenCalledWith();
+
+      mockSectionModel.findById.mockReturnValue({
+        lean: jest.fn().mockReturnValue({
+          exec: jest.fn().mockResolvedValue({
+            _id: '507f1f77bcf86cd799439011',
+            sectionKey: 'STANDALONE_SECTION',
+            items: [],
+          }),
+        }),
+      });
+      mockSectionModel.findOneAndUpdate.mockReturnValue({
+        lean: jest.fn().mockReturnValue({
+          exec: jest.fn().mockResolvedValue({
+            _id: '507f1f77bcf86cd799439011',
+            sectionTitle: 'Updated Standalone Section',
+            items: [],
+          }),
+        }),
+      });
+
+      await service.updateSection('507f1f77bcf86cd799439011', {
+        sectionTitle: 'Updated Standalone Section',
+      });
+
+      expect(mockSectionModel.findOneAndUpdate).toHaveBeenCalledWith(
+        { _id: '507f1f77bcf86cd799439011' },
+        expect.objectContaining({ sectionTitle: 'Updated Standalone Section' }),
+        { returnDocument: 'after' },
+      );
+    });
+
+    it('should automatically use MongoDB transaction session when replica set topology is detected', async () => {
+      mockRepository.findBySectionKey.mockResolvedValue(null);
+
+      const mockSession = {
+        withTransaction: jest.fn(async (cb: () => Promise<void>) => {
+          await cb();
+        }),
+        endSession: jest.fn().mockResolvedValue(undefined),
+      };
+
+      mockSectionModel.db = {
+        startSession: jest.fn().mockResolvedValue(mockSession),
+        getClient: jest.fn().mockReturnValue({
+          topology: {
+            description: {
+              type: 'ReplicaSetWithPrimary',
+              setName: 'atlas-rs',
+              logicalSessionTimeoutMinutes: 30,
+            },
+          },
+        }),
+      };
+
+      await service.createSection({
+        sectionTitle: 'Replica Set Section',
+        items: [{ title: 'Item 1', detail: 'Detail 1' }],
+      } as any);
+
+      const createdInstance = mockSectionModel.mock.results[0].value;
+      expect(mockSectionModel.db.startSession).toHaveBeenCalledTimes(1);
+      expect(mockSession.withTransaction).toHaveBeenCalledTimes(1);
+      expect(createdInstance.save).toHaveBeenCalledWith({ session: mockSession });
+      expect(mockSession.endSession).toHaveBeenCalledTimes(1);
+
+      mockSectionModel.findById.mockReturnValue({
+        lean: jest.fn().mockReturnValue({
+          exec: jest.fn().mockResolvedValue({
+            _id: '507f1f77bcf86cd799439011',
+            sectionKey: 'REPLICA_SET_SECTION',
+            items: [],
+          }),
+        }),
+      });
+      mockSectionModel.findOneAndUpdate.mockReturnValue({
+        lean: jest.fn().mockReturnValue({
+          exec: jest.fn().mockResolvedValue({
+            _id: '507f1f77bcf86cd799439011',
+            sectionTitle: 'Updated Replica Section',
+            items: [],
+          }),
+        }),
+      });
+
+      await service.updateSection('507f1f77bcf86cd799439011', {
+        sectionTitle: 'Updated Replica Section',
+      });
+
+      expect(mockSectionModel.findOneAndUpdate).toHaveBeenCalledWith(
+        { _id: '507f1f77bcf86cd799439011' },
+        expect.objectContaining({ sectionTitle: 'Updated Replica Section' }),
+        { returnDocument: 'after', session: mockSession },
+      );
     });
   });
 });

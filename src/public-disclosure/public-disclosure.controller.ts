@@ -162,16 +162,6 @@ export class PublicDisclosureController {
     return this.service.cleanupAbandonedUploads(hours);
   }
 
-  @ApiBearerAuth('JWT-auth')
-  @UseGuards(JwtAuthGuard)
-  @Post('seed-defaults')
-  @ApiOperation({
-    summary: 'Seed standard CBSE Mandatory Public Disclosure sections if empty',
-  })
-  seedDefaults() {
-    return this.service.seedDefaultSections();
-  }
-
   @Get('config')
   @ApiOperation({
     summary:

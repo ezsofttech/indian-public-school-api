@@ -20,7 +20,7 @@ import { ApiTags, ApiOperation, ApiBearerAuth, ApiQuery } from '@nestjs/swagger'
 @ApiTags('Gallery')
 @Controller('v1/gallery')
 export class GalleryController {
-  constructor(private readonly galleryService: GalleryService) {}
+  constructor(private readonly galleryService: GalleryService) { }
 
   @ApiBearerAuth('JWT-auth')
   @UseGuards(JwtAuthGuard)
@@ -31,15 +31,27 @@ export class GalleryController {
   }
 
   @Get()
-  @ApiOperation({ summary: 'List gallery items with pagination, eventType, and directory filter' })
-  @ApiQuery({ name: 'eventType', required: false, description: 'Filter gallery by event type' })
-  @ApiQuery({ name: 'directory', required: false, description: 'Filter gallery by directory path' })
+  @ApiOperation({ summary: 'List gallery items with pagination, eventType, and published filter' })
+  @ApiQuery({ name: 'eventType', required: false, description: 'Filter gallery by event type (or Abandon for unlinked Cloudinary assets)' })
+  @ApiQuery({ name: 'isPublished', required: false, description: 'Filter gallery by published status (true/false)' })
   findAll(
     @Query() queryDto: PaginationQueryDto = {},
     @Query('eventType') eventType?: string,
-    @Query('directory') directory?: string,
+    @Query('isPublished') isPublished?: string,
+    @Query('filterKey') filterKey?: string,
+    @Query('filterValue') filterValue?: string,
   ) {
-    return this.galleryService.findAll(queryDto, eventType, directory);
+    return this.galleryService.findAll(queryDto, eventType, isPublished, filterKey, filterValue);
+  }
+
+  @Get('published')
+  @ApiOperation({ summary: 'List published gallery items for the public web portal' })
+  @ApiQuery({ name: 'eventType', required: false, description: 'Filter published gallery by event type' })
+  findPublished(
+    @Query() queryDto: PaginationQueryDto = {},
+    @Query('eventType') eventType?: string,
+  ) {
+    return this.galleryService.findAll(queryDto, eventType, 'true');
   }
 
   @Get('*')

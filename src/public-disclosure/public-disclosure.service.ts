@@ -4,8 +4,8 @@ import {
   Logger,
   NotFoundException,
 } from '@nestjs/common';
-import { InjectConnection, InjectModel } from '@nestjs/mongoose';
-import { Connection, Model } from 'mongoose';
+import { InjectModel } from '@nestjs/mongoose';
+import { Model } from 'mongoose';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { UploadsService } from '../uploads/uploads.service';
 import { PublicDisclosureRepository } from './public-disclosure.repository';
@@ -31,6 +31,7 @@ import {
   UpdatePublicDisclosureConfigDto,
 } from './dto';
 import { generatePublicId } from '../common/utils/public-id';
+import { runWithOptionalSession } from '../common/utils/mongo-session.util';
 import {
   CloudinaryRecordFallback,
   CLOUDINARY_FALLBACK_EVENTS,
@@ -52,8 +53,6 @@ export class PublicDisclosureService {
     private readonly sectionModel: Model<PublicDisclosureSectionDocument>,
     @InjectModel(PublicDisclosureConfig.name)
     private readonly configModel: Model<PublicDisclosureConfigDocument>,
-    @InjectConnection()
-    private readonly connection: Connection,
     private readonly eventEmitter: EventEmitter2,
   ) {}
 
@@ -117,15 +116,7 @@ export class PublicDisclosureService {
     if (publishedOnly) {
       filter.isPublished = true;
     }
-    const sections = await this.repository.findAllOrdered(filter);
-
-    // If database has 0 sections, seed standard CBSE default sections
-    if (sections.length === 0 && !publishedOnly) {
-      await this.seedDefaultSections();
-      return this.repository.findAllOrdered(filter);
-    }
-
-    return sections;
+    return this.repository.findAllOrdered(filter);
   }
 
   /**
@@ -220,25 +211,18 @@ export class PublicDisclosureService {
 
     const sessionId = dto.sessionId?.trim();
 
-    let session: any = null;
-    let isTxActive = false;
-
     try {
-      session = await this.connection.startSession();
-      session.startTransaction();
-      isTxActive = true;
-    } catch {
-      session = null;
-      isTxActive = false;
-    }
-
-    try {
-      const createdEntity = new this.sectionModel(sectionPayload);
-      const savedDoc = (await createdEntity.save({ session: isTxActive ? session : undefined })) as any;
-
-      if (isTxActive && session) {
-        await session.commitTransaction();
-      }
+      const savedDoc = await runWithOptionalSession(
+        this.sectionModel,
+        async (session) => {
+          const createdEntity = new this.sectionModel(sectionPayload);
+          return (
+            session
+              ? await createdEntity.save({ session })
+              : await createdEntity.save()
+          ) as any;
+        },
+      );
 
       // Commit staged files on successful save via event fallback utility
       const savedUrls = this.extractItemUrls(sanitizedItems);
@@ -259,14 +243,6 @@ export class PublicDisclosureService {
 
       return savedDoc.toObject ? savedDoc.toObject() : savedDoc;
     } catch (saveError: any) {
-      if (isTxActive && session) {
-        try {
-          await session.abortTransaction();
-        } catch {
-          // ignore
-        }
-      }
-
       // COMPENSATING CLEANUP ON SAVE FAILURE:
       // Abort newly uploaded files belonging exclusively to this session
       if (sessionId) {
@@ -287,14 +263,6 @@ export class PublicDisclosureService {
       }
 
       throw saveError;
-    } finally {
-      if (session) {
-        try {
-          session.endSession();
-        } catch {
-          // ignore
-        }
-      }
     }
   }
 
@@ -358,35 +326,61 @@ export class PublicDisclosureService {
     const newIncomingUrls = dto.items !== undefined ? this.extractItemUrls(updateFields.items) : previousUrls;
     const sessionId = dto.sessionId?.trim();
 
-    let session: any = null;
-    let isTxActive = false;
-
-    try {
-      session = await this.connection.startSession();
-      session.startTransaction();
-      isTxActive = true;
-    } catch {
-      session = null;
-      isTxActive = false;
-    }
-
     let updatedDoc: any;
 
     try {
       const isObjectId = /^[0-9a-fA-F]{24}$/.test(id);
       const filter = isObjectId ? { _id: id } : { publicId: id };
 
-      updatedDoc = await this.sectionModel
-        .findOneAndUpdate(filter, updateFields, {
-          returnDocument: 'after',
-          session: isTxActive ? session : undefined,
-        })
-        .lean()
-        .exec();
+      updatedDoc = await runWithOptionalSession(
+        this.sectionModel,
+        async (session) => {
+          const doc = await this.sectionModel
+            .findOneAndUpdate(filter, updateFields, {
+              returnDocument: 'after',
+              ...(session ? { session } : {}),
+            })
+            .lean()
+            .exec();
 
-      if (isTxActive && session) {
-        await session.commitTransaction();
-      }
+          // Automatically synchronize all other sections to follow the same sequence context
+          if (activeSeqType) {
+            try {
+              const targetId = (doc as any)?._id || (doc as any)?.id;
+              const otherQuery = this.sectionModel.find(
+                targetId ? { _id: { $ne: targetId } } : {},
+              );
+              if (session && typeof otherQuery.session === 'function') {
+                otherQuery.session(session);
+              }
+              const otherSections = await otherQuery.exec();
+
+              for (const otherSec of otherSections) {
+                if (otherSec.items && otherSec.items.length > 0) {
+                  const currentType = detectSequenceType(otherSec.items);
+                  if (currentType !== activeSeqType) {
+                    otherSec.items = serializeItemsSrNo(otherSec.items, activeSeqType);
+                    if (session) {
+                      await otherSec.save({ session });
+                    } else {
+                      await otherSec.save();
+                    }
+                  }
+                }
+              }
+            } catch (err: any) {
+              if (session) {
+                throw err;
+              }
+              this.logger.warn(
+                `Failed to auto-sync other sections sequence context: ${err.message}`,
+              );
+            }
+          }
+
+          return doc;
+        },
+      );
 
       // Commit newly saved URLs
       CloudinaryRecordFallback.commit(newIncomingUrls, this.eventEmitter);
@@ -403,39 +397,7 @@ export class PublicDisclosureService {
           );
         }
       }
-
-      // Automatically synchronize all other sections to follow the same sequence context
-      if (activeSeqType) {
-        try {
-          const targetId = (updatedDoc as any)?._id || (updatedDoc as any)?.id;
-          const otherSections = await this.sectionModel
-            .find(targetId ? { _id: { $ne: targetId } } : {})
-            .exec();
-
-          for (const otherSec of otherSections) {
-            if (otherSec.items && otherSec.items.length > 0) {
-              const currentType = detectSequenceType(otherSec.items);
-              if (currentType !== activeSeqType) {
-                otherSec.items = serializeItemsSrNo(otherSec.items, activeSeqType);
-                await otherSec.save();
-              }
-            }
-          }
-        } catch (err: any) {
-          this.logger.warn(
-            `Failed to auto-sync other sections sequence context: ${err.message}`,
-          );
-        }
-      }
     } catch (saveError: any) {
-      if (isTxActive && session) {
-        try {
-          await session.abortTransaction();
-        } catch {
-          // ignore
-        }
-      }
-
       // COMPENSATING CLEANUP ON UPDATE FAILURE:
       // Abort newly uploaded files belonging exclusively to this failed session
       if (sessionId) {
@@ -456,14 +418,6 @@ export class PublicDisclosureService {
       }
 
       throw saveError;
-    } finally {
-      if (session) {
-        try {
-          session.endSession();
-        } catch {
-          // ignore
-        }
-      }
     }
 
     // REPLACED FILES CLEANUP (after successful commit):
@@ -495,7 +449,13 @@ export class PublicDisclosureService {
     const isObjectId = /^[0-9a-fA-F]{24}$/.test(id);
     const filter = isObjectId ? { _id: id } : { publicId: id };
 
-    await this.sectionModel.deleteOne(filter).exec();
+    await runWithOptionalSession(this.sectionModel, async (session) => {
+      if (session) {
+        await this.sectionModel.deleteOne(filter, { session }).exec();
+      } else {
+        await this.sectionModel.deleteOne(filter).exec();
+      }
+    });
 
     // Clean up files that belonged to this section and are not referenced elsewhere
     for (const url of sectionUrls) {
@@ -520,10 +480,12 @@ export class PublicDisclosureService {
       throw new BadRequestException('Sections array is required for reordering');
     }
 
-    const updates = dto.sections.map((item) =>
-      this.repository.updateOrder(item.id, Number(item.order)),
-    );
-    await Promise.all(updates);
+    await runWithOptionalSession(this.sectionModel, async (session) => {
+      const updates = dto.sections.map((item) =>
+        this.repository.updateOrder(item.id, Number(item.order), session),
+      );
+      await Promise.all(updates);
+    });
 
     return { success: true };
   }
@@ -630,286 +592,43 @@ export class PublicDisclosureService {
   }
 
   /**
-   * Default CBSE Mandatory Public Disclosure Sections.
-   */
-  async seedDefaultSections(): Promise<void> {
-    const count = await this.sectionModel.countDocuments().exec();
-    if (count > 0) return;
-
-    this.logger.log('Seeding standard CBSE Mandatory Public Disclosure template...');
-
-    const defaultSections: Partial<PublicDisclosureSection>[] = [
-      {
-        publicId: generatePublicId('DISC'),
-        sectionKey: 'GENERAL_INFORMATION',
-        sectionTitle: 'A. GENERAL INFORMATION',
-        order: 1,
-        isPublished: true,
-        items: [
-          {
-            srNo: 1,
-            title: 'NAME OF THE SCHOOL',
-            detail: 'INDIAN PUBLIC SCHOOL',
-            view: null,
-          },
-          {
-            srNo: 2,
-            title: 'AFFILIATION NO. (IF APPLICABLE)',
-            detail: '330833',
-            view: null,
-          },
-          {
-            srNo: 3,
-            title: 'SCHOOL CODE (IF APPLICABLE)',
-            detail: '65830',
-            view: null,
-          },
-          {
-            srNo: 4,
-            title: 'COMPLETE ADDRESS WITH PIN CODE',
-            detail: 'VILL-RAGHUNATHPUR, PO-KOTHIA, VIA-TAJPUR, DIST-SAMASTIPUR, BIHAR, PIN-848130',
-            view: null,
-          },
-          {
-            srNo: 5,
-            title: 'PRINCIPAL NAME & QUALIFICATION',
-            detail: 'Mr. Principal, M.Sc., B.Ed.',
-            view: null,
-          },
-          {
-            srNo: 6,
-            title: 'SCHOOL EMAIL ID',
-            detail: 'ipsraghunathpur@gmail.com',
-            view: null,
-          },
-          {
-            srNo: 7,
-            title: 'CONTACT DETAILS (LANDLINE/MOBILE)',
-            detail: '+91 9431878840 / +91 9934241077',
-            view: null,
-          },
-        ],
-      },
-      {
-        publicId: generatePublicId('DISC'),
-        sectionKey: 'DOCUMENTS_AND_INFORMATION',
-        sectionTitle: 'B. DOCUMENTS AND INFORMATION',
-        order: 2,
-        isPublished: true,
-        items: [
-          {
-            srNo: 1,
-            title: 'COPIES OF AFFILIATION/UPGRADATION LETTER AND RECENT EXTENSION OF AFFILIATION, IF ANY',
-            detail: 'Affiliation and extension grant letter issued by CBSE New Delhi.',
-            view: null,
-          },
-          {
-            srNo: 2,
-            title: 'COPIES OF SOCIETIES/TRUST/COMPANY REGISTRATION/RENEWAL CERTIFICATE, AS APPLICABLE',
-            detail: 'Aakash Foundation Trust registration certificate.',
-            view: null,
-          },
-          {
-            srNo: 3,
-            title: 'COPY OF NO OBJECTION CERTIFICATE (NOC) ISSUED, IF APPLICABLE, BY THE STATE GOVT./UT',
-            detail: 'State Government of Bihar NOC certification document.',
-            view: null,
-          },
-          {
-            srNo: 4,
-            title: 'COPIES OF RECOGNITION CERTIFICATE UNDER RTE ACT, 2009, AND IT’S RENEWAL IF ANY',
-            detail: 'Recognition certificate under RTE Act 2009 issued by competent authority.',
-            view: null,
-          },
-          {
-            srNo: 5,
-            title: 'COPY OF VALID BUILDING SAFETY CERTIFICATE AS PER THE NATIONAL BUILDING CODE',
-            detail: 'Building safety evaluation and stability compliance certificate.',
-            view: null,
-          },
-          {
-            srNo: 6,
-            title: 'COPY OF VALID FIRE SAFETY CERTIFICATE ISSUED BY THE COMPETENT AUTHORITY',
-            detail: 'Fire safety inspection and clearance certificate.',
-            view: null,
-          },
-          {
-            srNo: 7,
-            title: 'COPY OF THE SELF CERTIFICATION SUBMITTED BY THE SCHOOL FOR AFFILIATION/UPGRADATION',
-            detail: 'Official self-certification document submitted to CBSE.',
-            view: null,
-          },
-          {
-            srNo: 8,
-            title: 'COPIES OF VALID WATER, HEALTH AND SANITATION CERTIFICATES',
-            detail: 'Safe drinking water and sanitary condition clearance certificate.',
-            view: null,
-          },
-        ],
-      },
-      {
-        publicId: generatePublicId('DISC'),
-        sectionKey: 'RESULT_AND_ACADEMICS',
-        sectionTitle: 'C. RESULT AND ACADEMICS',
-        order: 3,
-        isPublished: true,
-        items: [
-          {
-            srNo: 1,
-            title: 'FEE STRUCTURE OF THE SCHOOL',
-            detail: 'Fee chart for Nursery to Senior Secondary academic levels.',
-            view: null,
-          },
-          {
-            srNo: 2,
-            title: 'ANNUAL ACADEMIC CALENDAR',
-            detail: 'Curriculum schedule, examination timetable, and activities calendar.',
-            view: null,
-          },
-          {
-            srNo: 3,
-            title: 'LIST OF SCHOOL MANAGEMENT COMMITTEE (SMC)',
-            detail: 'Details and designations of SMC members.',
-            view: null,
-          },
-          {
-            srNo: 4,
-            title: 'LIST OF PARENTS TEACHERS ASSOCIATION (PTA) MEMBERS',
-            detail: 'Office bearers and executive committee of PTA.',
-            view: null,
-          },
-          {
-            srNo: 5,
-            title: 'LAST THREE-YEAR RESULT OF THE BOARD EXAMINATION AS PER APPLICABILITY',
-            detail: 'CBSE Class X and Class XII board examination pass percentage and highlights.',
-            view: null,
-          },
-        ],
-      },
-      {
-        publicId: generatePublicId('DISC'),
-        sectionKey: 'STAFF_TEACHING',
-        sectionTitle: 'D. STAFF (TEACHING)',
-        order: 4,
-        isPublished: true,
-        items: [
-          {
-            srNo: 1,
-            title: 'PRINCIPAL',
-            detail: '1',
-            view: null,
-          },
-          {
-            srNo: 2,
-            title: 'TOTAL NO. OF TEACHERS',
-            detail: 'PGT: 10, TGT: 14, PRT: 18, NTT: 6 (Total: 48)',
-            view: null,
-          },
-          {
-            srNo: 3,
-            title: 'TEACHERS SECTION RATIO',
-            detail: '1.5 : 1',
-            view: null,
-          },
-          {
-            srNo: 4,
-            title: 'DETAILS OF SPECIAL EDUCATOR',
-            detail: 'Qualified Special Educator on campus providing inclusive learning support.',
-            view: null,
-          },
-          {
-            srNo: 5,
-            title: 'DETAILS OF COUNSELLOR AND WELLNESS TEACHER',
-            detail: 'Certified Adolescent Psychologist & Student Wellness Officer.',
-            view: null,
-          },
-        ],
-      },
-      {
-        publicId: generatePublicId('DISC'),
-        sectionKey: 'SCHOOL_INFRASTRUCTURE',
-        sectionTitle: 'E. SCHOOL INFRASTRUCTURE',
-        order: 5,
-        isPublished: true,
-        items: [
-          {
-            srNo: 1,
-            title: 'TOTAL CAMPUS AREA OF THE SCHOOL (IN SQUARE MTRS)',
-            detail: '8,093.71 Sq. Mtrs (2.00 Acres)',
-            view: null,
-          },
-          {
-            srNo: 2,
-            title: 'NO. AND SIZE OF THE CLASS ROOMS (IN SQ MTRS)',
-            detail: '42 Classrooms (500 Sq. Ft / 46.45 Sq. Mtrs each)',
-            view: null,
-          },
-          {
-            srNo: 3,
-            title: 'NO. AND SIZE OF LABORATORIES INCLUDING COMPUTER LABS (IN SQ MTRS)',
-            detail: 'Physics, Chemistry, Biology, Mathematics & Composite Science Lab (600 Sq. Ft each); Computer Lab (1000 Sq. Ft)',
-            view: null,
-          },
-          {
-            srNo: 4,
-            title: 'INTERNET FACILITY (Y/N)',
-            detail: 'YES (High-speed 100 Mbps optical fiber Wi-Fi enabled campus)',
-            view: null,
-          },
-          {
-            srNo: 5,
-            title: 'NO. OF GIRLS TOILETS & BOYS TOILETS',
-            detail: 'Girls Toilets: 20, Boys Toilets: 24 (Hygienic, automated sanitation)',
-            view: null,
-          },
-          {
-            srNo: 6,
-            title: 'LINK OF YOUTUBE VIDEO OF THE INSPECTION OF SCHOOL COVERING THE INFRASTRUCTURE',
-            detail: 'Comprehensive video walk-through of the school infrastructure and labs.',
-            view: {
-              label: 'VIEW VIDEO',
-              type: 'LINK',
-              url: 'https://www.youtube.com',
-              openInNewTab: true,
-            },
-          },
-        ],
-      },
-    ];
-
-    await this.sectionModel.insertMany(defaultSections);
-    this.logger.log('CBSE Mandatory Public Disclosure default template seeded successfully.');
-  }
-
-  /**
    * Synchronize sequence style (1,2,3... / A,B,C... / I,II,III...) across all sections.
    */
   async syncAllSectionsSequenceStyle(
     sequenceStyle: SequenceType,
   ): Promise<PublicDisclosureSectionDocument[]> {
-    const allSections = await this.sectionModel.find().exec();
-    for (const section of allSections) {
-      if (section.items && section.items.length > 0) {
-        section.items = serializeItemsSrNo(section.items, sequenceStyle);
-        await section.save();
+    await runWithOptionalSession(this.sectionModel, async (session) => {
+      const query = this.sectionModel.find();
+      if (session && typeof query.session === 'function') {
+        query.session(session);
       }
-    }
+      const allSections = await query.exec();
+      for (const section of allSections) {
+        if (section.items && section.items.length > 0) {
+          section.items = serializeItemsSrNo(section.items, sequenceStyle);
+          if (session) {
+            await section.save({ session });
+          } else {
+            await section.save();
+          }
+        }
+      }
+    });
     return this.findAll();
   }
 
   /**
    * Get public disclosure statutory configuration (Affiliation No, School Code, Notice).
    */
-  async getConfig(): Promise<PublicDisclosureConfigDocument> {
-    let config = await this.configModel.findOne().exec();
+  async getConfig(): Promise<Partial<PublicDisclosureConfigDocument>> {
+    const config = await this.configModel.findOne().exec();
     if (!config) {
-      config = await this.configModel.create({
-        affiliationNo: '330833',
-        schoolCode: '65830',
-        showNotice: true,
-        complianceNote:
-          "Fields marked [Enter details] and document links are awaiting the school's verified information.",
-      });
+      return {
+        affiliationNo: '',
+        schoolCode: '',
+        showNotice: false,
+        complianceNote: '',
+      };
     }
     return config;
   }
@@ -921,16 +640,30 @@ export class PublicDisclosureService {
     dto: UpdatePublicDisclosureConfigDto,
     user?: any,
   ): Promise<PublicDisclosureConfigDocument> {
-    let config = await this.configModel.findOne().exec();
-    if (!config) {
-      config = new this.configModel();
-    }
-    if (dto.affiliationNo !== undefined) config.affiliationNo = dto.affiliationNo.trim();
-    if (dto.schoolCode !== undefined) config.schoolCode = dto.schoolCode.trim();
-    if (dto.showNotice !== undefined) config.showNotice = dto.showNotice;
-    if (dto.complianceNote !== undefined) config.complianceNote = dto.complianceNote.trim();
+    const config = await runWithOptionalSession(
+      this.configModel,
+      async (session) => {
+        const findQuery = this.configModel.findOne();
+        if (session && typeof findQuery.session === 'function') {
+          findQuery.session(session);
+        }
+        let doc = await findQuery.exec();
+        if (!doc) {
+          doc = new this.configModel();
+        }
+        if (dto.affiliationNo !== undefined) doc.affiliationNo = dto.affiliationNo.trim();
+        if (dto.schoolCode !== undefined) doc.schoolCode = dto.schoolCode.trim();
+        if (dto.showNotice !== undefined) doc.showNotice = dto.showNotice;
+        if (dto.complianceNote !== undefined) doc.complianceNote = dto.complianceNote.trim();
 
-    await config.save();
+        if (session) {
+          await doc.save({ session });
+        } else {
+          await doc.save();
+        }
+        return doc;
+      },
+    );
     this.logger.log(
       `Public disclosure config updated by user: ${user?.username || user?.id || 'admin'}`,
     );

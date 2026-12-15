@@ -1,7 +1,7 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { IsArray, IsNotEmpty, IsOptional, IsString } from 'class-validator';
+import { IsArray, IsBoolean, IsIn, IsNotEmpty, IsOptional, IsString } from 'class-validator';
 import { Transform } from 'class-transformer';
-import { GalleryAlbum, GalleryEventType } from '../schemas/gallery.schema';
+import { GalleryEventType } from '../enums/gallery-event-type.enum';
 
 export class CreateGalleryDto {
   @ApiProperty({
@@ -12,32 +12,19 @@ export class CreateGalleryDto {
   @IsNotEmpty()
   eventName: string;
 
-  @IsOptional()
-  @IsString()
-  album?: string;
-
   @ApiPropertyOptional({
     example: 'Sports',
     enum: GalleryEventType,
-    default: GalleryEventType.GENERAL,
-    description: 'Category or type of event (e.g. Sports, Cultural, Academic)',
+    default: GalleryEventType.EVENTS,
+    description: 'Category or type of event (e.g. Sports, Campus, Events, Academic)',
   })
   @IsOptional()
   @IsString()
   eventType?: string;
 
   @ApiPropertyOptional({
-    example: 'Album/Events',
-    default: 'Album/Events',
-    description: 'Directory folder path to organize set of images (e.g. Album/Events, Album/Sports)',
-  })
-  @IsOptional()
-  @IsString()
-  directory?: string;
-
-  @ApiPropertyOptional({
-    example: ['https://res.cloudinary.com/demo/image/upload/v12345/sports-day.jpg'],
-    description: 'Cloudinary or storage URLs for the gallery image or video assets',
+    example: ['/images/1733040000_sports-day.jpg'],
+    description: 'Cloudinary or relative storage URLs for the gallery image, PDF, or video assets',
     type: [String],
   })
   @Transform(({ value }) => {
@@ -52,11 +39,36 @@ export class CreateGalleryDto {
   fileUrl?: string[];
 
   @ApiPropertyOptional({
-    example: 'image/jpeg',
-    description: 'MIME content type of the asset file (e.g. image/jpeg, application/pdf, video/mp4)',
+    example: true,
+    default: true,
+    description: 'Controls whether this gallery entry is visible on the public web portal',
+  })
+  @Transform(({ value }) => {
+    if (value === undefined || value === null || value === '') return undefined;
+    if (typeof value === 'boolean') return value;
+    const normalized = String(value).trim().toLowerCase();
+    if (normalized === 'true' || normalized === '1' || normalized === 'published') return true;
+    if (normalized === 'false' || normalized === '0' || normalized === 'draft') return false;
+    return value;
+  })
+  @IsBoolean()
+  @IsOptional()
+  isPublished?: boolean;
+
+  @ApiPropertyOptional({
+    example: 'direct',
+    enum: ['direct', 'gallery'],
+    description: 'Origin of the media asset; assets picked from gallery will not create duplicate records',
   })
   @IsOptional()
-  @IsString()
-  mimeType?: string;
-}
+  @IsIn(['direct', 'gallery'])
+  source?: 'direct' | 'gallery';
 
+  @ApiPropertyOptional({
+    example: false,
+    description: 'Indicates whether the asset was picked from an existing gallery record',
+  })
+  @IsOptional()
+  @IsBoolean()
+  fromGallery?: boolean;
+}

@@ -22,6 +22,124 @@ export class MenuItemsRepository {
     return slugified || fallback;
   }
 
+  private buildInheritancePath(ancestorSlugs: string[], slug?: string): string {
+    const cleanSlug = String(slug || '')
+      .trim()
+      .replace(/^\/+|\/+$/g, '');
+    if (ancestorSlugs.length > 0) {
+      const segments = cleanSlug ? [...ancestorSlugs, cleanSlug] : ancestorSlugs;
+      return `/${segments.join('/')}`;
+    }
+    if (!cleanSlug || cleanSlug === 'home') return '/';
+    return `/${cleanSlug}`;
+  }
+
+  private async getAncestorSlugsFromDb(
+    parentId?: Types.ObjectId | string | null,
+  ): Promise<string[]> {
+    let currId = parentId ? String(parentId).trim() : '';
+    if (!currId) return [];
+
+    const visited = new Set<string>();
+    const ancestors: string[] = [];
+
+    for (let depth = 0; depth < 6 && currId; depth++) {
+      if (!Types.ObjectId.isValid(currId)) break;
+      if (visited.has(currId)) break;
+      visited.add(currId);
+
+      const parent = await this.menuItemModel.findById(currId).lean().exec();
+      if (!parent) break;
+
+      const seg =
+        (parent.slug && String(parent.slug).trim()) ||
+        this.generateSlug(parent.title, parent.menuId);
+      if (seg) {
+        ancestors.unshift(seg);
+      }
+
+      currId = parent.parentId ? String(parent.parentId).trim() : '';
+    }
+
+    return ancestors;
+  }
+
+  private getAncestorSlugsFromMap(
+    item: any,
+    idMap: Map<string, any>,
+  ): string[] {
+    let currParentKey = item?.parentId ? String(item.parentId).trim() : '';
+    if (!currParentKey) return [];
+
+    const visited = new Set<string>();
+    const ancestors: string[] = [];
+
+    for (let depth = 0; depth < 6 && currParentKey; depth++) {
+      const parent = idMap.get(currParentKey);
+      if (!parent) break;
+
+      const visitKey = String(parent._id || currParentKey);
+      if (visited.has(visitKey)) break;
+      visited.add(visitKey);
+
+      const seg =
+        (parent.slug && String(parent.slug).trim()) ||
+        this.generateSlug(parent.title, parent.menuId);
+      if (seg) {
+        ancestors.unshift(seg);
+      }
+
+      currParentKey = parent.parentId ? String(parent.parentId).trim() : '';
+    }
+
+    return ancestors;
+  }
+
+  private async syncDescendantsAfterParentChange(
+    parentId: Types.ObjectId,
+    parentLevel: number,
+    oldAncestorChain: string[],
+    newAncestorChain: string[],
+  ): Promise<void> {
+    const children = await this.menuItemModel
+      .find({ parentId } as any)
+      .exec();
+
+    for (const child of children) {
+      const childSlug =
+        (child.slug && String(child.slug).trim()) ||
+        this.generateSlug(child.title, child.menuId);
+      const oldChildPath = this.buildInheritancePath(oldAncestorChain, childSlug);
+      const newChildPath = this.buildInheritancePath(newAncestorChain, childSlug);
+      const newChildLevel = Math.min(3, parentLevel + 1);
+
+      const currentTarget = String(child.targetUrl || '').trim();
+      const updatePatch: Record<string, any> = {};
+
+      if (child.level !== newChildLevel) {
+        updatePatch.level = newChildLevel;
+      }
+      if (!currentTarget || currentTarget === oldChildPath) {
+        if (currentTarget !== newChildPath) {
+          updatePatch.targetUrl = newChildPath;
+        }
+      }
+
+      if (Object.keys(updatePatch).length > 0) {
+        await this.menuItemModel
+          .updateOne({ _id: child._id } as any, { $set: updatePatch })
+          .exec();
+      }
+
+      await this.syncDescendantsAfterParentChange(
+        child._id as Types.ObjectId,
+        newChildLevel,
+        [...oldAncestorChain, childSlug],
+        [...newAncestorChain, childSlug],
+      );
+    }
+  }
+
   private async resolveParentAndLevel(
     parentIdInput?: string | null,
     currentItemId?: string,
@@ -146,6 +264,14 @@ export class MenuItemsRepository {
         ? String((createDto as any).publicId).trim()
         : generatePublicId('MENU');
 
+    const rawTargetUrl = String(createDto.targetUrl || '').trim();
+    const resolvedTargetUrl = rawTargetUrl
+      ? rawTargetUrl
+      : this.buildInheritancePath(
+          await this.getAncestorSlugsFromDb(parentId),
+          slug,
+        );
+
     const payload = {
       ...createDto,
       slug,
@@ -153,6 +279,7 @@ export class MenuItemsRepository {
       publicId,
       parentId,
       level,
+      targetUrl: resolvedTargetUrl,
     };
 
     const created = new this.menuItemModel(payload);
@@ -282,8 +409,16 @@ export class MenuItemsRepository {
         parentObj = idMap.get(parentKey) || null;
       }
       const publicId = item.publicId || item.menuId || String(item._id);
+      const rawTargetUrl = String(item.targetUrl || '').trim();
+      const effectiveTargetUrl =
+        rawTargetUrl ||
+        this.buildInheritancePath(
+          this.getAncestorSlugsFromMap(item, idMap),
+          item.slug || this.generateSlug(item.title, item.menuId),
+        );
       return {
         ...item,
+        targetUrl: effectiveTargetUrl,
         id: publicId,
         publicId,
         parentTitle: parentObj ? parentObj.title : null,
@@ -415,6 +550,14 @@ export class MenuItemsRepository {
 
     const payload: any = { ...updateDto };
 
+    const oldParentId = (existing.parentId as any) ?? null;
+    const oldLevel = existing.level || 1;
+    const oldSlug =
+      (existing.slug && String(existing.slug).trim()) ||
+      this.generateSlug(existing.title, existing.menuId);
+    const oldAncestors = await this.getAncestorSlugsFromDb(oldParentId);
+    const oldInheritedPath = this.buildInheritancePath(oldAncestors, oldSlug);
+
     let parentId = existing.parentId;
     let level = existing.level;
 
@@ -447,9 +590,50 @@ export class MenuItemsRepository {
       delete payload.menuId;
     }
 
+    const nextSlug =
+      (payload.slug && String(payload.slug).trim()) || oldSlug;
+    const newAncestors = await this.getAncestorSlugsFromDb(
+      (parentId as Types.ObjectId | null) ?? null,
+    );
+    const newInheritedPath = this.buildInheritancePath(newAncestors, nextSlug);
+
+    if ('targetUrl' in payload) {
+      if (!String(payload.targetUrl || '').trim()) {
+        payload.targetUrl = newInheritedPath;
+      }
+    } else {
+      const currentTarget = String(existing.targetUrl || '').trim();
+      const hierarchyChanged =
+        String(oldParentId || '') !== String(parentId || '') ||
+        oldSlug !== nextSlug;
+      if (
+        hierarchyChanged &&
+        (!currentTarget ||
+          currentTarget === oldInheritedPath ||
+          currentTarget === `/${oldSlug}` ||
+          currentTarget === `/pages/${oldSlug}`)
+      ) {
+        payload.targetUrl = newInheritedPath;
+      }
+    }
+
     const updated = await this.menuItemModel
       .findOneAndUpdate(filter, { $set: payload }, { returnDocument: 'after' })
       .exec();
+
+    if (
+      updated &&
+      (level !== oldLevel ||
+        String(oldParentId || '') !== String(parentId || '') ||
+        oldSlug !== nextSlug)
+    ) {
+      await this.syncDescendantsAfterParentChange(
+        existing._id as Types.ObjectId,
+        level || 1,
+        [...oldAncestors, oldSlug],
+        [...newAncestors, nextSlug],
+      );
+    }
 
     return updated;
   }

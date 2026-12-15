@@ -1,22 +1,34 @@
-import { Injectable, BadRequestException, Logger, Inject, forwardRef } from '@nestjs/common';
+import { Injectable, BadRequestException, Logger, Inject, forwardRef, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { CACHE_MANAGER } from '@nestjs/cache-manager';
 import type { Cache } from 'cache-manager';
 import { CloudinaryStorageStrategy } from './strategies/cloudinary-storage.strategy';
 // import { LocalStorageStrategy } from './strategies/local-storage.strategy';
 import { GalleryRepository } from '../gallery/gallery.repository';
+import { GalleryService } from '../gallery/gallery.service';
+import { GalleryEventType } from '../gallery/enums/gallery-event-type.enum';
 import { PaginationQueryDto } from '../common/dto/pagination-query.dto';
 import {
   extractCloudinaryPublicId,
   formatFileSizeErrorMessage,
   formatBytes,
+  formatPrettyEventName,
   toRelativeMediaPath,
   toFullMediaUrl,
-  getCloudinaryRootFolder,
+  resolveCloudinaryExtensionFolder,
   validateUploadFileSize,
 } from './utils';
 import { FileCompressorService } from './services/file-compressor.service';
 import { MulterFile } from '../common/interfaces/multer.interface';
+
+export interface UploadOptions {
+  source?: string;
+  fromGallery?: boolean;
+  storeInGallery?: boolean;
+  explicitStoreInGallery?: boolean;
+  eventName?: string;
+  isPublished?: boolean;
+}
 
 @Injectable()
 export class UploadsService {
@@ -30,6 +42,9 @@ export class UploadsService {
     @Inject(forwardRef(() => GalleryRepository))
     private readonly galleryRepository: GalleryRepository,
     @Inject(CACHE_MANAGER) private readonly cacheManager: Cache,
+    @Optional()
+    @Inject(forwardRef(() => GalleryService))
+    private readonly galleryService?: GalleryService,
   ) {}
 
   public async invalidateCloudinaryCache() {
@@ -79,7 +94,35 @@ export class UploadsService {
     return false;
   }
 
-  async upload(file: MulterFile, album: string = 'General', altText?: string, folder?: string) {
+  private inferGalleryEventTypeForNonImage(
+    directory: string,
+    explicitEventType?: string,
+  ): string {
+    const clean = (explicitEventType || '').trim();
+    if (clean && clean.toLowerCase() !== 'all' && clean.toLowerCase() !== 'images') {
+      return clean;
+    }
+    switch (directory) {
+      case 'pdfs':
+        return GalleryEventType.PDFS;
+      case 'videos':
+        return GalleryEventType.VIDEOS;
+      case 'audios':
+        return GalleryEventType.AUDIOS;
+      case 'documents':
+        return GalleryEventType.DOCUMENTS;
+      default:
+        return GalleryEventType.OTHERS;
+    }
+  }
+
+  async upload(
+    file: MulterFile,
+    eventType?: string,
+    altText?: string,
+    folder?: string,
+    options?: UploadOptions,
+  ) {
     if (!file || !file.buffer) {
       throw new BadRequestException('No file or empty file buffer provided');
     }
@@ -89,87 +132,19 @@ export class UploadsService {
 
     const provider = this.configService.get<string>('STORAGE_PROVIDER', 'cloudinary');
 
-    const isDoc =
-      processedFile.mimetype === 'application/pdf' ||
-      processedFile.originalname.toLowerCase().endsWith('.pdf') ||
-      (!processedFile.mimetype.startsWith('image/') && !processedFile.mimetype.startsWith('video/'));
-
-    const rootFolder = getCloudinaryRootFolder(this.configService);
-    const assetsPrefix = rootFolder.toLowerCase().replace(/\/+$/, '').endsWith('/assets')
-      ? rootFolder
-      : `${rootFolder}/assets`;
-
-    const rawFolderInput = (folder || '').trim();
-    const rawAlbumInput = (album || '').trim();
-
-    // Deduplicate and sanitize folder input to avoid nested ips-education/assets/assets/Videos paths
-    const cleanRawFolder = rawFolderInput
-      .replace(/(?:assets\/Videos\/)+assets\/Videos\//gi, 'Videos/')
-      .replace(/(?:Videos\/)+Videos\//gi, 'Videos/');
-    const lowerFolder = cleanRawFolder.toLowerCase();
-    const lowerAlbum = rawAlbumInput.toLowerCase();
-
-    let targetFolder: string;
-
-    if (lowerFolder.startsWith(`${rootFolder.toLowerCase()}/`)) {
-      targetFolder = cleanRawFolder;
-    } else if (lowerFolder.includes('/assets/')) {
-      const sub = cleanRawFolder.replace(/^.*\/assets\//i, '');
-      targetFolder = `${assetsPrefix}/${sub}`;
-    } else if (lowerFolder.startsWith('assets/')) {
-      const sub = cleanRawFolder.replace(/^assets\//i, '');
-      targetFolder = `${assetsPrefix}/${sub}`;
-    } else if (lowerFolder.includes('icons') || lowerAlbum.includes('icons')) {
-      targetFolder = `${assetsPrefix}/Settings/Icons`;
-    } else if (lowerFolder.includes('logos') || lowerAlbum.includes('logos')) {
-      targetFolder = `${assetsPrefix}/Settings/Logos`;
-    } else if (lowerFolder.includes('settings') || lowerAlbum.includes('settings') || lowerFolder.includes('school-settings') || lowerAlbum.includes('school-settings')) {
-      targetFolder = `${assetsPrefix}/Settings/Home`;
-    } else if (lowerFolder.includes('career') || lowerAlbum.includes('career')) {
-      targetFolder = `${assetsPrefix}/Documents/Career`;
-    } else if (lowerFolder.includes('admission') || lowerAlbum.includes('admission')) {
-      targetFolder = `${assetsPrefix}/Documents/Admission`;
-    } else if (lowerFolder.includes('pressrelease') || lowerFolder.includes('press') || lowerAlbum.includes('press')) {
-      targetFolder = `${assetsPrefix}/PressRelease`;
-    } else if (lowerFolder.includes('student') || lowerAlbum.includes('student')) {
-      targetFolder = `${assetsPrefix}/Student`;
-    } else if (lowerFolder.includes('staff') || lowerAlbum.includes('staff')) {
-      targetFolder = isDoc ? `${assetsPrefix}/Documents/Staff` : `${assetsPrefix}/Staff`;
-    } else if (processedFile.mimetype.startsWith('video/') || lowerFolder.includes('video') || lowerAlbum.includes('video')) {
-      targetFolder = `${assetsPrefix}/Videos`;
-    } else if (isDoc) {
-      targetFolder = `${assetsPrefix}/Documents/General`;
-    } else if (cleanRawFolder) {
-      const cleanFolder = cleanRawFolder.replace(/^\/+|\/+$/g, '').replace(/^assets\//i, '');
-      if (cleanFolder.toLowerCase().startsWith('album/')) {
-        const sub = cleanFolder.replace(/^album\//i, '');
-        const formattedSub = sub ? sub.charAt(0).toUpperCase() + sub.slice(1) : 'General';
-        targetFolder = `${assetsPrefix}/Album/${formattedSub}`;
-      } else if (cleanFolder.toLowerCase() === 'others' || cleanFolder.toLowerCase() === 'other') {
-        targetFolder = `${assetsPrefix}/Others`;
-      } else {
-        targetFolder = `${assetsPrefix}/${cleanFolder}`;
-      }
-    } else {
-      // User did not pass directory name -> store inside others (not inside album)
-      targetFolder = `${assetsPrefix}/Others`;
-    }
-
-    // Final check: Guarantee no duplicate root/assets in targetFolder
-    const escapedAssetsPrefix = assetsPrefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    targetFolder = targetFolder
-      .replace(new RegExp(`(?:/${escapedAssetsPrefix})+`, 'gi'), `/${assetsPrefix}`)
-      .replace(new RegExp(`^${escapedAssetsPrefix}/${escapedAssetsPrefix}`, 'gi'), assetsPrefix)
-      .replace(/\/assets\/assets\//gi, '/assets/')
-      .replace(/^assets\/assets\//gi, 'assets/');
+    // Simple extension-based Cloudinary folder structure (images, pdfs, videos, audios, documents, others)
+    const { directory, folder: targetFolder } = resolveCloudinaryExtensionFolder(
+      processedFile,
+      this.configService,
+    );
 
     // Enforce upload size limits (<= 500 KB for Student/Staff profile images, <= 5 MB for other images, <= 50 MB for videos)
-    validateUploadFileSize(processedFile, targetFolder);
+    const sizeValidationTarget = (folder || eventType || targetFolder).trim();
+    validateUploadFileSize(processedFile, sizeValidationTarget);
 
     let result: import('./strategies/storage-strategy.interface').UploadResult;
 
     try {
-      // const strategy = provider === 'cloudinary' ? this.cloudinaryStrategy : this.localStorageStrategy;
       const strategy = this.cloudinaryStrategy;
       result = await strategy.uploadFile(processedFile, targetFolder);
     } catch (err: any) {
@@ -179,104 +154,135 @@ export class UploadsService {
       throw new BadRequestException(`Cloudinary upload failed: ${formattedMsg}`);
     }
 
-    let fileType: 'image' | 'pdf' | 'video' | 'document' = 'document';
-    if (processedFile.mimetype.startsWith('image/')) fileType = 'image';
-    else if (processedFile.mimetype.startsWith('video/')) fileType = 'video';
-    else if (processedFile.mimetype === 'application/pdf') fileType = 'pdf';
-
-    const isOthersUpload =
-      targetFolder.toLowerCase().endsWith('/others') ||
-      lowerFolder === 'others' ||
-      lowerAlbum === 'others' ||
-      lowerAlbum.includes('visual editor');
-
-    const isSettingsUpload = targetFolder.includes('/Settings/');
-    const eventType = isSettingsUpload
-      ? (targetFolder.endsWith('/Icons') || lowerFolder.includes('icons') || lowerAlbum.includes('icons')
-          ? 'Icons'
-          : targetFolder.endsWith('/Logos') || lowerFolder.includes('logos') || lowerAlbum.includes('logos')
-          ? 'Logos'
-          : targetFolder.endsWith('/Home') || lowerFolder.includes('home') || lowerAlbum.includes('home')
-          ? 'Home'
-          : 'Settings')
-      : isOthersUpload
-      ? 'Others'
-      : isDoc
-      ? (album && album !== 'General' ? album : 'Documents')
-      : (album || 'General');
-
-    const directoryPath = isOthersUpload ? 'Others' : targetFolder;
-
-    const computedEventName = altText && altText.trim() ? altText.trim() : eventType;
-
     const relativeUrl = toRelativeMediaPath(result.url, this.configService) as string;
 
-    // In DB, always store clean relative path without full domain
-    const asset = await this.galleryRepository.create({
-      eventName: computedEventName,
-      fileUrl: [relativeUrl],
-      eventType: eventType,
-      directory: directoryPath,
-      mimeType: processedFile.mimetype,
-    });
+    const isFromGalleryPage =
+      options?.fromGallery === true ||
+      options?.source?.trim().toLowerCase() === 'gallery';
+    const isImageUpload = directory === 'images';
+    const shouldStoreOtherImage =
+      Boolean(options?.storeInGallery) && isImageUpload && !isFromGalleryPage;
+    const shouldStoreExplicitAsset =
+      Boolean(options?.explicitStoreInGallery) && !isImageUpload && !isFromGalleryPage;
 
-    const plainAsset = typeof (asset as any).toObject === 'function' ? (asset as any).toObject() : asset;
+    let resolvedEventType = eventType?.trim() || undefined;
+    let galleryRecord: any = undefined;
+
+    const normalizedEventType = (eventType || '').trim().toLowerCase();
+    const preservedImageEventType =
+      normalizedEventType === GalleryEventType.STUDENT.toLowerCase()
+        ? GalleryEventType.STUDENT
+        : normalizedEventType === GalleryEventType.STAFF.toLowerCase()
+          ? GalleryEventType.STAFF
+          : undefined;
+
+    if (shouldStoreOtherImage || shouldStoreExplicitAsset) {
+      resolvedEventType = shouldStoreOtherImage
+        ? (preservedImageEventType ?? GalleryEventType.OTHERS)
+        : this.inferGalleryEventTypeForNonImage(directory, eventType);
+
+      const rawBaseName = (
+        options?.eventName ||
+        altText ||
+        (processedFile.originalname || '').replace(/\.[^/.]+$/, '') ||
+        ''
+      ).trim();
+      const resolvedEventName =
+        formatPrettyEventName(rawBaseName) ||
+        (isImageUpload ? 'Uploaded Image' : 'Uploaded Asset');
+
+      const galleryPayload = {
+        eventName: resolvedEventName,
+        eventType: resolvedEventType,
+        fileUrl: [relativeUrl],
+        isPublished:
+          typeof options?.isPublished === 'boolean'
+            ? options.isPublished
+            : preservedImageEventType
+              ? false
+              : true,
+      };
+
+      try {
+        if (this.galleryService) {
+          galleryRecord = await this.galleryService.create(galleryPayload);
+        } else if (this.galleryRepository) {
+          galleryRecord = await this.galleryRepository.create(galleryPayload);
+        }
+      } catch (err: any) {
+        this.logger.warn(
+          `Failed to store uploaded asset "${relativeUrl}" in gallery: ${err?.message || err}`,
+        );
+      }
+    }
 
     await this.invalidateCloudinaryCache();
 
     // Absolute full URL for frontend preview / immediate consumption
-    const fullUrl = result.url || (toFullMediaUrl(relativeUrl, processedFile.mimetype, this.configService) as string);
+    const fullUrl = /^https?:\/\//i.test(result.url || '')
+      ? result.url
+      : (toFullMediaUrl(relativeUrl, processedFile.mimetype, this.configService) as string);
 
     return {
-      ...plainAsset,
       url: fullUrl,
       secure_url: fullUrl,
       fileUrl: [fullUrl],
-      relativeUrl: relativeUrl,
-      mimeType: asset.mimeType || processedFile.mimetype,
+      relativeUrl,
+      directory,
+      folder: targetFolder,
+      fileName: processedFile.originalname,
+      mimeType: result.mimeType || processedFile.mimetype,
       key: result.key,
       provider: result.provider,
+      ...(resolvedEventType ? { eventType: resolvedEventType } : {}),
+      ...(galleryRecord ? { galleryRecord } : {}),
     };
   }
 
-  async findAll(queryDto: PaginationQueryDto = {}, eventType?: string) {
-    const additionalFilter: Record<string, any> = {};
-    if (eventType) additionalFilter.eventType = eventType;
+  async findAll(queryDto: PaginationQueryDto = {}, directory?: string) {
+    const page = Math.max(1, Number(queryDto.page) || 1);
+    const limit = Math.max(1, Math.min(500, Number(queryDto.limit) || 20));
+    const search = (queryDto.search || '').trim().toLowerCase();
 
-    return this.galleryRepository.findAll(
-      queryDto,
-      ['eventName', 'eventType'],
-      additionalFilter,
-    );
+    const resources = await this.getCloudinaryResources(directory);
+    const filtered = resources.filter((item) => {
+      if (!search) return true;
+      return (
+        (item.title || '').toLowerCase().includes(search) ||
+        (item.category || '').toLowerCase().includes(search) ||
+        (item.url || '').toLowerCase().includes(search)
+      );
+    });
+
+    const total = filtered.length;
+    const totalPages = Math.ceil(total / limit) || 1;
+    const start = (page - 1) * limit;
+    const items = filtered.slice(start, start + limit);
+
+    return {
+      items,
+      total,
+      page,
+      limit,
+      totalPages,
+      hasNextPage: page < totalPages,
+      hasPrevPage: page > 1,
+    };
   }
 
   async findOne(id: string) {
+    const resources = await this.getCloudinaryResources();
+    const matched = resources.find((r) => r.id === id || r.url === id || r.url.endsWith(id));
+    if (matched) return matched;
     return this.galleryRepository.findById(id);
   }
 
   async remove(id: string) {
     try {
-      if (id.startsWith('cdn-') || id.includes('http') || id.includes('/')) {
-        let targetUrl = id.replace(/^cdn-/, '');
-
-        const existing = await this.galleryRepository.findAll(
-          { page: 1, limit: 10 },
-          [],
-          { fileUrl: { $in: [targetUrl] } },
-        );
-        const items = existing.items || (existing as any).data || [];
-
-        for (const doc of items) {
-          const docId = (doc as any)._id || (doc as any).id;
-          if (docId) {
-            try {
-              await this.galleryRepository.delete(String(docId));
-            } catch {}
-          }
-        }
-
-        await this.deleteFileByUrl(targetUrl, true);
-        return { deleted: true, id };
+      if (id.startsWith('cdn-') || id.includes('http') || id.includes('/') || id.includes('.')) {
+        const targetUrl = id.replace(/^cdn-/, '');
+        const deleted = await this.deleteFileByUrl(targetUrl, false);
+        return { deleted, id };
       }
 
       try {
@@ -303,19 +309,21 @@ export class UploadsService {
     }
   }
 
-  async getCloudinaryResources(folder?: string) {
+  async getCloudinaryResources(folder?: string, forceRefresh = false) {
     const cacheKey = `cloudinary_resources_${folder || 'root'}`;
-    try {
-      const cached = await this.cacheManager.get<any[]>(cacheKey);
-      if (cached && Array.isArray(cached) && cached.length > 0) {
-        return cached;
+    if (!forceRefresh) {
+      try {
+        const cached = await this.cacheManager.get<any[]>(cacheKey);
+        if (cached && Array.isArray(cached) && cached.length > 0) {
+          return cached;
+        }
+      } catch {
+        // ignore
       }
-    } catch {
-      // ignore
     }
 
-    const resources = await this.cloudinaryStrategy.listResources(folder);
-    if (resources && Array.isArray(resources) && resources.length > 0) {
+    const resources = await this.cloudinaryStrategy.listResources(folder, forceRefresh);
+    if (resources && Array.isArray(resources)) {
       try {
         await this.cacheManager.set(cacheKey, resources, 120 * 1000); // 2 minutes
       } catch {
@@ -325,15 +333,17 @@ export class UploadsService {
     return resources;
   }
 
-  async getStorageUsage() {
+  async getStorageUsage(forceRefresh = false) {
     const cacheKey = 'storage_usage_summary';
-    try {
-      const cached = await this.cacheManager.get<any>(cacheKey);
-      if (cached) {
-        return cached;
+    if (!forceRefresh) {
+      try {
+        const cached = await this.cacheManager.get<any>(cacheKey);
+        if (cached) {
+          return cached;
+        }
+      } catch {
+        // ignore
       }
-    } catch {
-      // ignore
     }
 
     const provider = this.configService.get<string>('STORAGE_PROVIDER', 'cloudinary');
@@ -374,8 +384,18 @@ export class UploadsService {
     }
 
     try {
-      const raw = await this.cloudinaryStrategy.getUsage();
-      if (!raw) {
+      const [raw, liveResources] = await Promise.all([
+        this.cloudinaryStrategy.getUsage(forceRefresh),
+        this.getCloudinaryResources(undefined, forceRefresh).catch(() => null),
+      ]);
+
+      const scopedList = Array.isArray(liveResources) ? liveResources : null;
+      const liveFilesCount = scopedList ? scopedList.length : (raw?.resources ?? 0);
+      const liveFolderBytes = scopedList
+        ? scopedList.reduce((sum, item) => sum + (Number(item?.bytes) || 0), 0)
+        : (raw?.storage?.usage ?? 0);
+
+      if (!raw && !scopedList) {
         return {
           provider: 'cloudinary',
           plan: 'Free',
@@ -385,20 +405,21 @@ export class UploadsService {
         };
       }
 
-      const creditsUsage = raw.credits?.usage ?? 0;
-      const creditsLimit = raw.credits?.limit ?? 25;
-      const creditsPercentUsed = raw.credits?.used_percent ?? (creditsLimit > 0 ? (creditsUsage / creditsLimit) * 100 : 0);
+      const creditsUsage = raw?.credits?.usage ?? 0;
+      const creditsLimit = raw?.credits?.limit ?? 25;
+      const creditsPercentUsed =
+        raw?.credits?.used_percent ?? (creditsLimit > 0 ? (creditsUsage / creditsLimit) * 100 : 0);
       const creditsRemaining = Math.max(0, creditsLimit - creditsUsage);
       const creditsPercentRemaining = Math.max(0, 100 - creditsPercentUsed);
 
-      const storageBytes = raw.storage?.usage ?? 0;
-      const bandwidthBytes = raw.bandwidth?.usage ?? 0;
+      const accountStorageBytes = raw?.storage?.usage ?? 0;
+      const bandwidthBytes = raw?.bandwidth?.usage ?? 0;
 
       const result = {
         provider: 'cloudinary',
-        plan: raw.plan || 'Free',
-        lastUpdated: raw.last_updated || new Date().toISOString().split('T')[0],
-        dateRequested: raw.date_requested,
+        plan: raw?.plan || 'Free',
+        lastUpdated: raw?.last_updated || new Date().toISOString().split('T')[0],
+        dateRequested: raw?.date_requested,
         credits: {
           usage: Number(creditsUsage.toFixed(2)),
           limit: creditsLimit,
@@ -407,34 +428,37 @@ export class UploadsService {
           percentRemaining: Number(creditsPercentRemaining.toFixed(2)),
         },
         storage: {
-          usedBytes: storageBytes,
-          usedFormatted: formatBytes(storageBytes),
-          creditsUsage: raw.storage?.credits_usage ?? 0,
+          usedBytes: liveFolderBytes,
+          usedFormatted: formatBytes(liveFolderBytes),
+          accountUsedBytes: accountStorageBytes,
+          accountUsedFormatted: formatBytes(accountStorageBytes),
+          creditsUsage: raw?.storage?.credits_usage ?? 0,
         },
         bandwidth: {
           usedBytes: bandwidthBytes,
           usedFormatted: formatBytes(bandwidthBytes),
-          creditsUsage: raw.bandwidth?.credits_usage ?? 0,
+          creditsUsage: raw?.bandwidth?.credits_usage ?? 0,
         },
         transformations: {
-          usage: raw.transformations?.usage ?? 0,
-          creditsUsage: raw.transformations?.credits_usage ?? 0,
-          breakdown: raw.transformations?.breakdown,
+          usage: raw?.transformations?.usage ?? 0,
+          creditsUsage: raw?.transformations?.credits_usage ?? 0,
+          breakdown: raw?.transformations?.breakdown,
         },
         resources: {
-          total: raw.resources ?? 0,
-          derived: raw.derived_resources ?? 0,
-          objects: raw.objects?.usage ?? 0,
+          total: liveFilesCount,
+          accountTotal: raw?.resources ?? 0,
+          derived: raw?.derived_resources ?? 0,
+          objects: scopedList ? liveFilesCount : (raw?.objects?.usage ?? 0),
         },
         mediaLimits: {
-          imageMax: formatBytes(raw.media_limits?.image_max_size_bytes || 10485760),
-          videoMax: formatBytes(raw.media_limits?.video_max_size_bytes || 104857600),
-          rawMax: formatBytes(raw.media_limits?.raw_max_size_bytes || 10485760),
+          imageMax: formatBytes(raw?.media_limits?.image_max_size_bytes || 10485760),
+          videoMax: formatBytes(raw?.media_limits?.video_max_size_bytes || 104857600),
+          rawMax: formatBytes(raw?.media_limits?.raw_max_size_bytes || 10485760),
         },
         rateLimit: {
-          allowed: raw.rate_limit_allowed,
-          remaining: raw.rate_limit_remaining,
-          resetAt: raw.rate_limit_reset_at,
+          allowed: raw?.rate_limit_allowed,
+          remaining: raw?.rate_limit_remaining,
+          resetAt: raw?.rate_limit_reset_at,
         },
         status: creditsPercentUsed > 90 ? 'critical' : creditsPercentUsed > 75 ? 'warning' : 'ok',
       };

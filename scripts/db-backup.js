@@ -1,7 +1,6 @@
-require('dotenv/config');
-
 const fs = require('fs');
 const path = require('path');
+require('dotenv').config({ path: path.resolve(__dirname, '../.env') });
 const mongoose = require('mongoose');
 
 // Load media utilities from TypeScript / build
@@ -26,13 +25,11 @@ try {
 const mongoUri =
   process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/indian-public-school';
 
-const rootDir = process.cwd();
+const rootDir = path.resolve(__dirname, '..');
 const collectionsDir = path.join(rootDir, 'public', 'collections');
 const backupDir = path.join(rootDir, 'backup');
 
-const nextAppPublicPath = fs.existsSync(path.resolve(rootDir, '../indian-public-school-app/public'))
-  ? path.resolve(rootDir, '../indian-public-school-app/public')
-  : path.resolve(rootDir, '../../next-app/indian-public-school-app/public');
+const nextAppPublicPath = path.resolve(rootDir, '../indian-public-school-app/public');
 
 function formatDocument(doc) {
   if (!doc || typeof doc !== 'object') return doc;
@@ -97,9 +94,10 @@ async function main() {
     certified_board: rawSettings.certified_board || {},
     trust_board: rawSettings.trust_board || {},
     academic_partner: rawSettings.academic_partner || {},
+    ...(rawSettings.aboutUs ? { aboutUs: rawSettings.aboutUs } : {}),
     developer: rawSettings.developer || {
       name: 'EZ Softech',
-      url: 'https://ezsoftapp.in',
+      url: 'https://www.ezsofttech.in/',
       label: 'Crafted by',
       showBackendStatus: true,
     },
@@ -129,7 +127,7 @@ async function main() {
     'utf8'
   );
 
-  // Write full raw database dump to backup/db-backup.json (like amidbackend)
+  // Write full raw database dump to backup/db-backup.json
   fs.writeFileSync(
     path.join(backupDir, 'db-backup.json'),
     JSON.stringify(

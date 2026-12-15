@@ -156,6 +156,12 @@ export function formatPrettyEventName(name?: unknown): string {
     s = parts[parts.length - 1] || s;
   }
 
+  // Remove trailing media/document extension if a filename was passed
+  s = s.replace(/\.(jpg|jpeg|png|webp|gif|svg|avif|pdf|mp4|webm|mov|mp3|wav|doc|docx|xls|xlsx)$/i, '');
+  // Strip leading timestamp/upload ID prefixes (e.g. "1796324154445 Study A", "1796324606451_Principal")
+  s = s.replace(/^(?:(?:upload|cdn|file|img|media)[-_ ]*)?\d{8,}(?:[-_ ]+|$)/i, '').trim();
+  if (!s) return '';
+
   s = s.replace(/([A-Za-z]+)[_-](\d{1,2})$/g, '$1');
   s = s.replace(/([a-z])([A-Z])/g, '$1 $2');
   s = s.replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
@@ -232,7 +238,6 @@ export function toRelativeMediaPath(pathOrUrl: unknown, configService?: ConfigSe
 const RE_UPLOAD_PREFIXES = /^\/(?:(?:image|video|raw)\/upload\/)+/i;
 const RE_TRANSFORMATIONS = /^\/(?:[a-z]{1,4}_[a-zA-Z0-9_.-]+(?:,[a-z]{1,4}_[a-zA-Z0-9_.-]+)*\/)+/i;
 const RE_VERSION = /^\/v\d+\//i;
-const RE_LEGACY_IPS_ROOTS = /^\/(?:ips-edu|ips-education|ips-school)\/(?:assets\/)?/i;
 const RE_CUSTOM_ASSETS = /^\/[a-zA-Z0-9_-]+\/assets\//i;
 const RE_DOUBLE_ASSETS = /^\/assets\/assets\//i;
 const RE_SINGLE_ASSETS = /^\/assets\//i;
@@ -284,11 +289,15 @@ export function toFullMediaUrl(
 
   let prefix = '/image/upload';
   const lowerMime = (mimeType || '').toLowerCase();
-  if (lowerMime.startsWith('video/') || /\.(mp4|webm|mov)$/i.test(path)) {
+  if (
+    lowerMime.startsWith('video/') ||
+    lowerMime.startsWith('audio/') ||
+    /\.(mp4|webm|mov|avi|mkv|m4v|mp3|wav|ogg|m4a|aac|flac)$/i.test(path)
+  ) {
     prefix = '/video/upload';
   } else if (
     lowerMime.startsWith('raw/') ||
-    /\.(doc|docx|xls|xlsx|zip|csv|txt)$/i.test(path)
+    /\.(doc|docx|xls|xlsx|ppt|pptx|zip|rar|7z|csv|txt|rtf|odt|ods)$/i.test(path)
   ) {
     prefix = '/raw/upload';
   } else if (lowerMime.includes('pdf') || /\.pdf$/i.test(path)) {
@@ -297,7 +306,7 @@ export function toFullMediaUrl(
 
   let cleanPath = path.replace(/^https?:\/\/[^\/]+/i, '');
 
-  if (cleanPath.includes('upload') || cleanPath.includes('assets') || cleanPath.includes('ips-') || /^\/v\d+\//i.test(cleanPath)) {
+  if (cleanPath.includes('upload') || cleanPath.includes('assets') || /^\/v\d+\//i.test(cleanPath)) {
     const escapedRoot = rootPath ? rootPath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') : '';
     const rootRegex = new RegExp(`^\\/${escapedRoot}\\/`, 'i');
 
@@ -306,7 +315,6 @@ export function toFullMediaUrl(
       .replace(RE_TRANSFORMATIONS, '/')
       .replace(RE_VERSION, '/')
       .replace(rootRegex, '/')
-      .replace(RE_LEGACY_IPS_ROOTS, '/')
       .replace(RE_CUSTOM_ASSETS, '/')
       .replace(RE_DOUBLE_ASSETS, '/')
       .replace(RE_SINGLE_ASSETS, '/');
@@ -334,11 +342,12 @@ export function toFullMediaUrl(
 
 export const buildCloudinaryMediaUrl = toFullMediaUrl;
 
-const MEDIA_FILE_EXTENSIONS = /\.(png|jpg|jpeg|gif|webp|svg|pdf|mp4|webm|mov|doc|docx|xls|xlsx|csv|zip)$/i;
+const MEDIA_FILE_EXTENSIONS = /\.(png|jpg|jpeg|gif|webp|svg|bmp|ico|avif|tiff?|heic|heif|pdf|mp4|webm|mov|avi|mkv|m4v|mp3|wav|ogg|m4a|aac|flac|doc|docx|xls|xlsx|ppt|pptx|csv|txt|rtf|zip|rar|7z)$/i;
 const PAGE_ROUTE_PATTERNS = /^\/(about|academics|admissions|contact|news|gallery|press-release|facilities|careers|rules|privacy|terms|home|campus|fees|schedule|student|staff|parent|notice|#)/i;
 const MEDIA_PROPERTY_KEYS = new Set([
-  'fileUrl', 'avatar', 'avatarUrl', 'profileImageUrl', 'marksheetUrl',
-  'imageUrl', 'photo', 'logo', 'banner', 'attachment', 'attachmentUrl',
+  'fileUrl', 'fileUrls', 'avatar', 'avatarUrl', 'profileImageUrl', 'marksheetUrl',
+  'imageUrl', 'imageUrls', 'photo', 'logo', 'logoUrl', 'badgeUrl',
+  'banner', 'attachment', 'attachmentUrl',
   'resume', 'file', 'heroImage', 'thumbnail', 'coverImage', 'mediaUrl', 'icon', 'src',
 ]);
 const LINK_PROPERTY_KEYS = new Set([
@@ -404,6 +413,36 @@ export function transformMediaUrlsToRelative<T>(
   return obj;
 }
 
+function isRelativeMediaPath(value: string, rootFolder: string): boolean {
+  const clean = value.trim();
+  if (!clean.startsWith('/') || clean.startsWith('//')) return false;
+  const lower = clean.toLowerCase();
+  if (lower.startsWith('/assets/') || lower === '/assets' || lower.startsWith('/api/')) {
+    return false;
+  }
+  if (PAGE_ROUTE_PATTERNS.test(clean) && !MEDIA_FILE_EXTENSIONS.test(clean)) {
+    return false;
+  }
+  return (
+    (Boolean(rootFolder) && clean.startsWith(`/${rootFolder}`)) ||
+    lower.startsWith('/images/') ||
+    lower.startsWith('/pdfs/') ||
+    lower.startsWith('/videos/') ||
+    lower.startsWith('/audios/') ||
+    lower.startsWith('/documents/') ||
+    lower.startsWith('/others/') ||
+    lower.startsWith('/album/') ||
+    lower.startsWith('/settings/') ||
+    lower.startsWith('/staff/') ||
+    lower.startsWith('/student/') ||
+    lower.startsWith('/uploads') ||
+    clean.startsWith('/image/upload') ||
+    clean.startsWith('/video/upload') ||
+    clean.startsWith('/raw/upload') ||
+    MEDIA_FILE_EXTENSIONS.test(clean)
+  );
+}
+
 /**
  * Recursively attach prefixes to relative media paths (for Response processing).
  */
@@ -421,18 +460,39 @@ export function transformMediaPathsToFull<T>(
     if (parentKey === 'eventName') return formatPrettyEventName(obj) as unknown as T;
 
     const trimmed = obj.trim();
+    const rootFolder = getCloudinaryRootFolder(configService);
 
     if (parentKey && LINK_PROPERTY_KEYS.has(parentKey)) {
-      if (!trimmed.includes('res.cloudinary.com') && !trimmed.startsWith('/Settings/') && !trimmed.startsWith('/assets/Settings/')) {
+      if (!trimmed.includes('res.cloudinary.com') && !isRelativeMediaPath(trimmed, rootFolder)) {
         return trimmed as unknown as T;
       }
     }
 
-    if (trimmed.includes('res.cloudinary.com') && (trimmed.includes('src=') || trimmed.includes('href='))) {
-      return trimmed.replace(
-        /https:\/\/res\.cloudinary\.com\/[a-zA-Z0-9_-]+\/(?:image|video|raw)\/upload\/[^"'\s\\]+/gi,
-        (match) => String(toFullMediaUrl(match, parentMimeType, configService)),
-      ) as unknown as T;
+    if (trimmed.includes('src=') || trimmed.includes('href=')) {
+      let htmlResult = trimmed;
+      if (htmlResult.includes('res.cloudinary.com')) {
+        htmlResult = htmlResult.replace(
+          /https:\/\/res\.cloudinary\.com\/[a-zA-Z0-9_-]+\/(?:image|video|raw)\/upload\/[^"'\s\\]+/gi,
+          (match) => String(toFullMediaUrl(match, parentMimeType, configService)),
+        );
+      }
+
+      const cloudBase = getCloudinaryCloudBaseUrl(configService);
+      const envUrl = configService?.get<string>('MEDIA_BASE_URL') || process.env.MEDIA_BASE_URL;
+      if (cloudBase || (envUrl && envUrl.trim())) {
+        htmlResult = htmlResult.replace(
+          /\b(src|href)=(["'])(\/[^"']+)\2/gi,
+          (fullMatch, attr, quote, relPath) => {
+            const cleanRel = relPath.trim();
+            if (!isRelativeMediaPath(cleanRel, rootFolder)) {
+              return fullMatch;
+            }
+            const resolved = String(toFullMediaUrl(cleanRel, parentMimeType, configService));
+            return `${attr}=${quote}${resolved}${quote}`;
+          },
+        );
+      }
+      return htmlResult as unknown as T;
     }
 
     if (PAGE_ROUTE_PATTERNS.test(trimmed) && !MEDIA_FILE_EXTENSIONS.test(trimmed)) {
@@ -450,25 +510,12 @@ export function transformMediaPathsToFull<T>(
     }
 
     if (trimmed.startsWith('/')) {
-      const rootFolder = getCloudinaryRootFolder(configService);
-      const isMediaPrefix =
-        (rootFolder && trimmed.startsWith(`/${rootFolder}`)) ||
-        trimmed.startsWith('/assets') ||
-        trimmed.startsWith('/Gallery') ||
-        trimmed.startsWith('/Album') ||
-        trimmed.startsWith('/Documents') ||
-        trimmed.startsWith('/Settings') ||
-        trimmed.startsWith('/Videos') ||
-        trimmed.startsWith('/PressRelease') ||
-        trimmed.startsWith('/Review') ||
-        trimmed.startsWith('/Others') ||
-        trimmed.startsWith('/others') ||
-        trimmed.startsWith('/image/upload') ||
-        trimmed.startsWith('/video/upload') ||
-        trimmed.startsWith('/raw/upload') ||
-        trimmed.startsWith('/uploads');
-
-      if (isMediaPrefix || MEDIA_FILE_EXTENSIONS.test(trimmed) || (parentKey && MEDIA_PROPERTY_KEYS.has(parentKey))) {
+      const lowerTrimmed = trimmed.toLowerCase();
+      if (
+        lowerTrimmed.startsWith('/assets') ||
+        isRelativeMediaPath(trimmed, rootFolder) ||
+        (parentKey && MEDIA_PROPERTY_KEYS.has(parentKey))
+      ) {
         return toFullMediaUrl(trimmed, parentMimeType, configService) as unknown as T;
       }
     }

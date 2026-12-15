@@ -1,4 +1,4 @@
-import { Injectable, Inject, NotFoundException, BadRequestException, OnModuleInit } from '@nestjs/common';
+import { Injectable, Inject, NotFoundException, BadRequestException } from '@nestjs/common';
 import { CACHE_MANAGER } from '@nestjs/cache-manager';
 import type { Cache } from 'cache-manager';
 import { ThemeRepository } from './theme.repository';
@@ -170,16 +170,11 @@ export const DEFAULT_PRESET_THEMES = [
 ];
 
 @Injectable()
-export class ThemeService implements OnModuleInit {
+export class ThemeService {
   constructor(
     private readonly themeRepository: ThemeRepository,
     @Inject(CACHE_MANAGER) private readonly cacheManager: Cache,
   ) { }
-
-  async onModuleInit() {
-    await this.seedPresetsIfEmpty();
-    await this.sanitizeActiveThemes();
-  }
 
   async sanitizeActiveThemes(): Promise<void> {
     const all = await this.themeRepository.findAllRaw();
@@ -251,15 +246,6 @@ export class ThemeService implements OnModuleInit {
     }
   }
 
-  async seedPresetsIfEmpty(): Promise<void> {
-    const count = await this.themeRepository.countThemes();
-    if (count === 0) {
-      for (const preset of DEFAULT_PRESET_THEMES) {
-        await this.themeRepository.create(preset as any);
-      }
-    }
-  }
-
   private async invalidateThemeCache() {
     try {
       await this.cacheManager.del('theme_active_web');
@@ -289,9 +275,6 @@ export class ThemeService implements OnModuleInit {
       }
       if (!active && all.length > 0) {
         active = all.find(t => t.portal === portal || t.portal === 'both') || all[0];
-      } else if (!active) {
-        await this.seedPresetsIfEmpty();
-        active = await this.themeRepository.findActive(portal);
       }
     }
     if (!active) {

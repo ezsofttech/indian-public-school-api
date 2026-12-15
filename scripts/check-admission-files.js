@@ -1,11 +1,30 @@
+const path = require('path');
+require('dotenv').config({ path: path.resolve(__dirname, '../.env') });
 const mongoose = require('mongoose');
 const cloudinary = require('cloudinary').v2;
-require('dotenv').config();
+
+const cloudName = (process.env.CLOUDINARY_CLOUD_NAME || '').trim();
+const apiKey = (process.env.CLOUDINARY_API_KEY || '').trim();
+const apiSecret = (process.env.CLOUDINARY_API_SECRET || '').trim();
+const rawRootFolder = (process.env.CLOUDINARY_ROOT_FOLDER || '').trim().replace(/^\/+|\/+$/g, '');
+const assetsPrefix = !rawRootFolder
+  ? 'assets'
+  : rawRootFolder.toLowerCase().endsWith('/assets')
+    ? rawRootFolder
+    : `${rawRootFolder}/assets`;
+
+if (!process.env.MONGODB_URI) {
+  throw new Error('MONGODB_URI is required in environment variables.');
+}
+
+if (!cloudName || !apiKey || !apiSecret) {
+  throw new Error('CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, and CLOUDINARY_API_SECRET are required in environment variables.');
+}
 
 cloudinary.config({
-  cloud_name: process.env.CLOUDINARY_CLOUD_NAME || 'niefrrkx',
-  api_key: process.env.CLOUDINARY_API_KEY,
-  api_secret: process.env.CLOUDINARY_API_SECRET
+  cloud_name: cloudName,
+  api_key: apiKey,
+  api_secret: apiSecret,
 });
 
 async function run() {
@@ -15,34 +34,26 @@ async function run() {
   const docs = await db.collection('galleries').find({
     $or: [
       { eventType: /admission/i },
-      { directory: /admission/i },
       { eventName: /admission/i },
-      { fileUrl: /admission/i }
-    ]
+      { fileUrl: /admission/i },
+    ],
   }).toArray();
   console.log('MongoDB Admission count:', docs.length);
-  docs.forEach(d => console.log('DB ID:', d._id, 'name:', d.eventName, 'dir:', d.directory, 'urls:', d.fileUrl));
+  docs.forEach((d) => console.log('DB ID:', d._id, 'name:', d.eventName, 'type:', d.eventType, 'urls:', d.fileUrl));
 
-  console.log('\n--- Checking Cloudinary niefrrkx ---');
-  const rawNie = await cloudinary.api.resources({ type: 'upload', resource_type: 'raw', prefix: 'ips-education/assets/Documents', max_results: 50 });
-  console.log('Raw resources in niefrrkx:', rawNie.resources.length);
-  rawNie.resources.forEach(r => console.log('  ', r.public_id, r.secure_url));
+  const prefixes = [`${assetsPrefix}/pdfs`, `${assetsPrefix}/documents`];
+  console.log(`\n--- Checking Cloudinary (${cloudName}) ---`);
+  for (const prefix of prefixes) {
+    const rawResources = await cloudinary.api.resources({ type: 'upload', resource_type: 'raw', prefix, max_results: 50 });
+    console.log(`Raw resources in ${prefix}:`, rawResources.resources.length);
+    rawResources.resources.forEach((r) => console.log('  ', r.public_id, r.secure_url));
 
-  const imgNie = await cloudinary.api.resources({ type: 'upload', resource_type: 'image', prefix: 'ips-education/assets/Documents', max_results: 50 });
-  console.log('Image resources in niefrrkx:', imgNie.resources.length);
-  imgNie.resources.forEach(r => console.log('  ', r.public_id, r.secure_url));
+    const imgResources = await cloudinary.api.resources({ type: 'upload', resource_type: 'image', prefix, max_results: 50 });
+    console.log(`Image resources in ${prefix}:`, imgResources.resources.length);
+    imgResources.resources.forEach((r) => console.log('  ', r.public_id, r.secure_url));
+  }
 
-  console.log('\n--- Checking Cloudinary dnw7mgysa ---');
-  cloudinary.config({
-    cloud_name: 'dnw7mgysa',
-    api_key: '727794366589874',
-    api_secret: 'oIZ3h6dnPsNzqW5UZiMhRn_7vlQ'
-  });
-  const rawDnw = await cloudinary.api.resources({ type: 'upload', resource_type: 'raw', prefix: 'ips-education/assets/Documents', max_results: 50 });
-  console.log('Raw resources in dnw7mgysa:', rawDnw.resources.length);
-  rawDnw.resources.forEach(r => console.log('  ', r.public_id, r.secure_url));
-
-  mongoose.disconnect();
+  await mongoose.disconnect();
 }
 
 run();

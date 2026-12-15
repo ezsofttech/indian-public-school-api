@@ -1,4 +1,4 @@
-import { Injectable, Inject, forwardRef, Logger } from '@nestjs/common';
+import { BadRequestException, Injectable, Inject, forwardRef, Logger } from '@nestjs/common';
 import { CACHE_MANAGER } from '@nestjs/cache-manager';
 import type { Cache } from 'cache-manager';
 import { GalleryRepository } from './gallery.repository';
@@ -6,12 +6,51 @@ import { CreateGalleryDto } from './dto/create-gallery.dto';
 import { UpdateGalleryDto } from './dto/update-gallery.dto';
 import { PaginationQueryDto } from '../common/dto/pagination-query.dto';
 import { UploadsService } from '../uploads/uploads.service';
-import { formatPrettyEventName, toRelativeMediaPath } from '../common/config';
+import {
+  formatPrettyEventName,
+  toRelativeMediaPath,
+  getUploadExtensionDirectory,
+} from '../common/config';
+import { GalleryEventType, PRIMARY_ALBUM_EVENT_TYPES } from './enums/gallery-event-type.enum';
+
+function inferDefaultEventTypeFromUrls(urls: string[]): string {
+  if (!urls || urls.length === 0) return GalleryEventType.EVENTS;
+  const dir = getUploadExtensionDirectory(urls[0]);
+  switch (dir) {
+    case 'pdfs':
+      return GalleryEventType.PDFS;
+    case 'videos':
+      return GalleryEventType.VIDEOS;
+    case 'audios':
+      return GalleryEventType.AUDIOS;
+    case 'documents':
+      return GalleryEventType.DOCUMENTS;
+    case 'others':
+      return GalleryEventType.OTHERS;
+    case 'images':
+    default:
+      return GalleryEventType.EVENTS;
+  }
+}
 
 function cleanAssetPath(url: string): string {
   if (!url || typeof url !== 'string') return url;
   const rel = toRelativeMediaPath(url);
   return typeof rel === 'string' ? rel : url;
+}
+
+function normalizeRelativeAssetPath(url: string): string {
+  if (!url || typeof url !== 'string') return '';
+  let str = url.trim();
+  try {
+    str = decodeURIComponent(str);
+  } catch {}
+  str = str.split('?')[0].split('#')[0];
+  const rel = cleanAssetPath(str);
+  return String(rel || str)
+    .trim()
+    .toLowerCase()
+    .replace(/^\/+/, '');
 }
 
 export function getCanonicalAssetKey(url: string): string {
@@ -28,61 +67,32 @@ export function getCanonicalAssetKey(url: string): string {
   return str.replace(/^https?:\/\/[^\/]+/i, '').replace(/^\/+/, '');
 }
 
-export function extractAlbumName(album?: string, directory?: string, eventType?: string): string {
-  if (album && album.trim() && album.trim().toLowerCase() !== 'album') {
-    const a = album.trim();
-    if (a.toLowerCase().startsWith('album/')) {
-      return a.slice('album/'.length);
+function buildUrlSearchVariants(urls: string[]): string[] {
+  const variants = new Set<string>();
+  for (const raw of urls) {
+    if (!raw) continue;
+    const cleaned = cleanAssetPath(raw);
+    variants.add(raw);
+    variants.add(cleaned);
+    variants.add(cleaned.replace(/^\/+/, ''));
+    try {
+      variants.add(decodeURIComponent(cleaned));
+      variants.add(encodeURI(cleaned));
+    } catch {
+      // ignore URI decode/encode errors
     }
-    return a;
   }
-  const dir = String(directory || '').trim();
-  if (dir.toLowerCase().includes('album')) {
-    const parts = dir.replace(/^[/\\]+|[/\\]+$/g, '').split(/[/\\]+/);
-    const idx = parts.findIndex((p) => p.toLowerCase() === 'album');
-    if (idx !== -1 && parts[idx + 1]) {
-      return parts[idx + 1];
-    }
-  }
-  if (dir && !dir.toLowerCase().includes('album') && dir.toLowerCase() !== 'album') {
-    return dir;
-  }
-  if (eventType && eventType.trim() && !['general', 'others'].includes(eventType.toLowerCase())) {
-    return eventType.trim();
-  }
-  return 'Events';
+  return Array.from(variants).filter(Boolean);
 }
 
-export function inferDirectoryFromItem(directory?: string, fileUrl?: string | string[], album?: string, eventType?: string): string {
-  if (directory && directory.trim() && directory.trim() !== '/') {
-    return directory.trim();
-  }
-  const urls = Array.isArray(fileUrl) ? fileUrl : typeof fileUrl === 'string' ? [fileUrl] : [];
-  for (const u of urls) {
-    if (!u) continue;
-    const lower = u.toLowerCase();
-    if (lower.includes('/others/') || lower.includes('others')) return 'Others';
-    if (lower.includes('/documents/admission')) return 'Documents/Admission';
-    if (lower.includes('/documents/')) return 'Documents/General';
-    if (lower.includes('/settings/logos')) return 'Settings/Logos';
-    if (lower.includes('/settings/icons')) return 'Settings/Icons';
-    if (lower.includes('/settings/home') || lower.includes('/settings/')) return 'Settings/Home';
-    if (lower.includes('/student/')) return 'Student';
-    if (lower.includes('/staff/')) return 'Staff';
-    if (lower.includes('/videos/')) return 'Videos';
-    if (lower.includes('/pressrelease/') || lower.includes('/press/')) return 'PressRelease';
-    const match = u.match(/\/album\/([^\/\?#]+)/i);
-    if (match && match[1]) {
-      return `Album/${match[1].charAt(0).toUpperCase() + match[1].slice(1)}`;
-    }
-  }
-  if (album && album.trim() && !['general', 'others'].includes(album.toLowerCase())) {
-    return `Album/${album.trim()}`;
-  }
-  if (eventType && eventType.trim() && !['general', 'others'].includes(eventType.toLowerCase())) {
-    return `Album/${eventType.trim()}`;
-  }
-  return 'Others';
+function parsePublishedFilter(raw?: unknown): boolean | undefined {
+  if (raw === undefined || raw === null || raw === '') return undefined;
+  if (typeof raw === 'boolean') return raw;
+  const normalized = String(raw).trim().toLowerCase();
+  if (normalized === 'all') return undefined;
+  if (normalized === 'true' || normalized === '1' || normalized === 'published') return true;
+  if (normalized === 'false' || normalized === '0' || normalized === 'draft') return false;
+  return undefined;
 }
 
 @Injectable()
@@ -116,85 +126,133 @@ export class GalleryService {
 
   async create(createGalleryDto: CreateGalleryDto) {
     try {
-      if (createGalleryDto.eventName) {
-        createGalleryDto.eventName = formatPrettyEventName(createGalleryDto.eventName);
-      }
-      if (!createGalleryDto.album) {
-        createGalleryDto.album = extractAlbumName(undefined, createGalleryDto.directory, createGalleryDto.eventType);
-      }
-      if (!createGalleryDto.directory || createGalleryDto.directory === '/album/General') {
-        const alb = createGalleryDto.album || 'Events';
-        createGalleryDto.directory = alb.toLowerCase() === 'others' ? 'Others' : `Album/${alb}`;
-      }
-      if (Array.isArray(createGalleryDto.fileUrl)) {
-        createGalleryDto.fileUrl = createGalleryDto.fileUrl.map(u => cleanAssetPath(u));
-      }
-      if ((createGalleryDto as any).url) {
-        (createGalleryDto as any).url = cleanAssetPath((createGalleryDto as any).url);
-      }
-      if (createGalleryDto.fileUrl && createGalleryDto.fileUrl.length > 0) {
-        const searchUrls = new Set<string>();
-        for (const u of createGalleryDto.fileUrl) {
-          if (!u) continue;
-          searchUrls.add(u);
-          const cleaned = cleanAssetPath(u);
-          searchUrls.add(cleaned);
-          try {
-            searchUrls.add(decodeURIComponent(cleaned));
-            searchUrls.add(decodeURIComponent(u));
-            searchUrls.add(encodeURI(cleaned));
-          } catch {}
-        }
+      const { source, fromGallery, ...rawDto } = createGalleryDto as Record<string, any>;
+      const rawUrls: string[] = Array.isArray(rawDto.fileUrl)
+        ? rawDto.fileUrl
+        : typeof rawDto.fileUrl === 'string' && rawDto.fileUrl.trim()
+          ? [rawDto.fileUrl]
+          : [];
 
+      const normalizedUrls = Array.from(
+        new Set(rawUrls.map((u) => cleanAssetPath(u)).filter((u) => typeof u === 'string' && u.trim())),
+      );
+
+      const explicitEventType = typeof rawDto.eventType === 'string' ? rawDto.eventType.trim() : '';
+      const payload: Record<string, any> = {
+        eventName: rawDto.eventName ? formatPrettyEventName(rawDto.eventName) : rawDto.eventName,
+        eventType: explicitEventType || inferDefaultEventTypeFromUrls(normalizedUrls),
+        fileUrl: normalizedUrls,
+        isPublished: typeof rawDto.isPublished === 'boolean' ? rawDto.isPublished : true,
+      };
+
+      if (normalizedUrls.length > 0) {
+        const searchVariants = buildUrlSearchVariants(normalizedUrls);
         const existing = await this.galleryRepository.findAll(
-          { page: 1, limit: 10 },
+          { page: 1, limit: 50 },
           [],
-          { fileUrl: { $in: Array.from(searchUrls) } },
+          { fileUrl: { $in: searchVariants } },
         );
-        const items = existing.items || (existing as any).data || [];
-        if (items.length > 0) {
-          const docId = (items[0] as any)._id || (items[0] as any).id;
-          this.logger.log(`Existing gallery document found for fileUrl (${String(docId)}). Updating instead of creating duplicate.`);
-          const res = await this.galleryRepository.update(String(docId), createGalleryDto);
-          return res;
+
+        const existingItems = existing.items || (existing as any).data || [];
+
+        if (existingItems.length > 0) {
+          const existingCanonicalKeys = new Set<string>();
+          for (const doc of existingItems) {
+            const docUrls = Array.isArray((doc as any).fileUrl) ? (doc as any).fileUrl : [];
+            for (const u of docUrls) {
+              const key = getCanonicalAssetKey(u);
+              if (key) existingCanonicalKeys.add(key);
+            }
+          }
+
+          const uniqueNewUrls = normalizedUrls.filter((u) => {
+            const key = getCanonicalAssetKey(u);
+            return !key || !existingCanonicalKeys.has(key);
+          });
+
+          if (fromGallery || source === 'gallery' || uniqueNewUrls.length === 0) {
+            this.logger.log(
+              `Skipping duplicate gallery creation: ${normalizedUrls.length} asset(s) already exist in gallery.`,
+            );
+            return existingItems[0];
+          }
+
+          payload.fileUrl = uniqueNewUrls;
         }
       }
-      const created = await this.galleryRepository.create(createGalleryDto);
-      return created;
+
+      if (fromGallery || source === 'gallery') {
+        throw new BadRequestException(
+          'Assets selected from gallery cannot be saved as duplicate gallery records.',
+        );
+      }
+
+      return await this.galleryRepository.create(payload);
     } finally {
       await this.invalidateGalleryCache();
     }
   }
 
-  async findAll(queryDto: PaginationQueryDto = {}, eventType?: string, directory?: string) {
+  async findAll(
+    queryDto: PaginationQueryDto = {},
+    eventType?: string,
+    isPublished?: string,
+    filterKeyParam?: string,
+    filterValueParam?: string,
+  ) {
     const page = Math.max(1, Number(queryDto.page) || 1);
-    const limit = Math.max(1, Math.min(500, Number(queryDto.limit) || 10));
+    const limit = Math.max(1, Math.min(1000, Number(queryDto.limit) || 10));
     const search = (queryDto.search || '').trim();
 
-    // Determine eventType filter value from all possible query parameters
+    const filterKey = String(filterKeyParam || (queryDto as any).filterKey || '').trim().toLowerCase();
+    const filterValue = String(filterValueParam || (queryDto as any).filterValue || '').trim();
+
     let activeEventType = (eventType || (queryDto as any).eventType || '').trim();
-    if (!activeEventType && (queryDto as any).filterKey && (queryDto as any).filterValue) {
-      if (String((queryDto as any).filterKey).toLowerCase() === 'eventtype') {
-        activeEventType = String((queryDto as any).filterValue).trim();
-      }
+    if (!activeEventType && filterKey === 'eventtype' && filterValue) {
+      activeEventType = filterValue;
     }
-    if (!activeEventType && (queryDto as any).filterValue && (queryDto as any).filterValue !== 'All' && (queryDto as any).filterKey !== 'directory') {
-      activeEventType = String((queryDto as any).filterValue).trim();
+    if (!activeEventType && filterValue && filterValue !== 'All' && filterKey !== 'ispublished') {
+      activeEventType = filterValue;
     }
 
-    // Determine directory filter value from all possible query parameters
-    let activeDirectory = (directory || (queryDto as any).directoryName || (queryDto as any).directory || '').trim();
-    if (!activeDirectory && (queryDto as any).filterKey && (queryDto as any).filterValue) {
-      const fk = String((queryDto as any).filterKey).toLowerCase();
-      if (fk === 'directory' || fk === 'directoryname') {
-        activeDirectory = String((queryDto as any).filterValue).trim();
-      }
-    }
+    const rawPublishedParam =
+      isPublished !== undefined && isPublished !== ''
+        ? isPublished
+        : (queryDto as any).isPublished !== undefined && (queryDto as any).isPublished !== ''
+          ? (queryDto as any).isPublished
+          : filterKey === 'ispublished'
+            ? filterValue
+            : undefined;
+    const rawPublishedLower = String(rawPublishedParam || '').trim().toLowerCase();
+    const isAbandonFilter =
+      rawPublishedLower === 'abandon' ||
+      rawPublishedLower === 'abandoned' ||
+      activeEventType.toLowerCase() === 'abandon' ||
+      activeEventType.toLowerCase() === 'abandoned';
 
     const sortBy = queryDto.sortBy || 'createdAt';
     const sortOrder = String(queryDto.sortOrder || 'desc').toLowerCase() === 'asc' ? 'asc' : 'desc';
 
-    const cacheKey = `gallery_list_${page}_${limit}_${activeEventType}_${activeDirectory}_${search}_${sortBy}_${sortOrder}`;
+    if (isAbandonFilter) {
+      return this.findAbandonedCloudinaryAssets({
+        page,
+        limit,
+        search,
+        eventType:
+          activeEventType &&
+          activeEventType.toLowerCase() !== 'all' &&
+          activeEventType.toLowerCase() !== 'abandon' &&
+          activeEventType.toLowerCase() !== 'abandoned'
+            ? activeEventType
+            : undefined,
+        sortBy,
+        sortOrder,
+      });
+    }
+
+    const publishedState = parsePublishedFilter(rawPublishedParam);
+
+    const cacheKey = `gallery_list_${page}_${limit}_${activeEventType}_${publishedState ?? 'all'}_${search}_${sortBy}_${sortOrder}`;
     try {
       const cached = await this.cacheManager.get(cacheKey);
       if (cached) return cached;
@@ -202,28 +260,50 @@ export class GalleryService {
       // ignore
     }
 
-    const additionalFilter: Record<string, any> = {
-      $or: [{ deletedAt: null }, { deletedAt: { $exists: false } }],
-    };
+    const andConditions: Record<string, any>[] = [];
 
     if (activeEventType && activeEventType.toLowerCase() !== 'all') {
-      const escapedType = activeEventType.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      additionalFilter.eventType = new RegExp(`^${escapedType}$`, 'i');
-    }
-
-    if (activeDirectory && activeDirectory.toLowerCase() !== 'all') {
-      const targetDir = activeDirectory.trim().replace(/^\/+|\/+$/g, '');
-      const escapedDir = targetDir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      if (targetDir.toLowerCase() === 'album') {
-        additionalFilter.directory = new RegExp('^Album', 'i');
+      const normalizedType = activeEventType.toLowerCase();
+      if (normalizedType === 'album' || normalizedType === 'albums') {
+        andConditions.push({
+          eventType: {
+            $in: [
+              ...PRIMARY_ALBUM_EVENT_TYPES.map((t) => new RegExp(`^${t}$`, 'i')),
+              /^Event$/i,
+            ],
+          },
+        });
+      } else if (normalizedType === 'events' || normalizedType === 'event') {
+        andConditions.push({ eventType: /^Events?$/i });
+      } else if (
+        normalizedType === 'pressrelease' ||
+        normalizedType === 'press_release' ||
+        normalizedType === 'press release' ||
+        normalizedType === 'press-release'
+      ) {
+        andConditions.push({ eventType: /^Press[ _-]?Release$/i });
       } else {
-        additionalFilter.directory = new RegExp(`^${escapedDir}`, 'i');
+        const escapedType = activeEventType.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        andConditions.push({ eventType: new RegExp(`^${escapedType}$`, 'i') });
       }
     }
 
+    if (publishedState === true) {
+      andConditions.push({ $or: [{ isPublished: true }, { isPublished: { $exists: false } }] });
+    } else if (publishedState === false) {
+      andConditions.push({ isPublished: false });
+    }
+
+    const additionalFilter =
+      andConditions.length === 0
+        ? {}
+        : andConditions.length === 1
+          ? andConditions[0]
+          : { $and: andConditions };
+
     const dbResult = await this.galleryRepository.findAll(
       { page, limit, search, sortBy, sortOrder },
-      ['eventName', 'album', 'eventType', 'directory', 'publicId', 'fileUrl'],
+      ['eventName', 'eventType', 'publicId', 'fileUrl'],
       additionalFilter,
     );
 
@@ -232,86 +312,16 @@ export class GalleryService {
       const doc = item.toObject ? item.toObject() : { ...item };
       doc.id = String(doc._id || doc.id);
       doc._id = String(doc._id || doc.id);
-      doc.directory = inferDirectoryFromItem(doc.directory, doc.fileUrl, doc.album, doc.eventType);
-      doc.album = extractAlbumName(doc.album, doc.directory, doc.eventType);
+      doc.isPublished = doc.isPublished !== false;
       return doc;
     });
 
-    const shouldIncludeCdn =
-      (queryDto as any).includeCdn === 'true' ||
-      (queryDto as any).includeCdn === true ||
-      (queryDto as any).all === 'true' ||
-      limit >= 500;
-
-    if (shouldIncludeCdn) {
-      try {
-        const cdnResources = await this.uploadsService.getCloudinaryResources();
-        if (Array.isArray(cdnResources) && cdnResources.length > 0) {
-          const existingUrls = new Set<string>();
-          items.forEach((it: any) => {
-            const urls = Array.isArray(it.fileUrl) ? it.fileUrl : typeof it.fileUrl === 'string' ? [it.fileUrl] : [];
-            urls.forEach((u: string) => {
-              if (u) {
-                existingUrls.add(u);
-                const fn = u.split('/').pop()?.split('?')[0];
-                if (fn) existingUrls.add(fn);
-              }
-            });
-          });
-
-          cdnResources.forEach((res: any, idx: number) => {
-            const resUrl = (res.url || '').trim();
-            const resId = (res.id || '').trim();
-            const filename = resUrl.split('/').pop()?.split('?')[0];
-            const exists =
-              (resUrl && existingUrls.has(resUrl)) ||
-              (resId && existingUrls.has(resId)) ||
-              (filename && existingUrls.has(filename));
-
-            if (!exists) {
-              const cat = res.category || 'General';
-              const lowerCat = cat.toLowerCase();
-              let dirPath = cat;
-              let albumName = cat;
-              if (lowerCat.startsWith('album/')) {
-                albumName = cat.slice('album/'.length);
-                dirPath = cat;
-              } else if (lowerCat === 'others' || lowerCat === 'other') {
-                dirPath = 'Others';
-                albumName = 'Others';
-              }
-
-              items.push({
-                _id: `cdn-${res.id || idx}`,
-                id: `cdn-${res.id || idx}`,
-                publicId: res.id || `cdn-${idx}`,
-                eventName: res.title || cat,
-                album: albumName,
-                eventType: cat,
-                directory: dirPath,
-                fileUrl: [res.url],
-                mimeType: res.mimeType || (res.format === 'pdf' ? 'application/pdf' : res.resourceType === 'video' ? `video/${res.format || 'mp4'}` : `image/${res.format || 'jpeg'}`),
-                isCdnResource: true,
-                createdAt: res.createdAt ? new Date(res.createdAt) : new Date(0),
-                updatedAt: res.createdAt ? new Date(res.createdAt) : new Date(0),
-              });
-            }
-          });
-        }
-      } catch (err) {
-        this.logger.warn(`Could not merge Cloudinary CDN resources into gallery list: ${err}`);
-      }
-    }
-
-    const total = items.length > dbResult.total ? items.length : dbResult.total;
-    const totalPages = Math.ceil(total / limit) || 1;
-
     const result = {
       items,
-      total,
+      total: dbResult.total,
       page: dbResult.page,
       limit: dbResult.limit,
-      totalPages,
+      totalPages: dbResult.totalPages,
       hasNextPage: dbResult.hasNextPage,
       hasPrevPage: dbResult.hasPrevPage,
     };
@@ -326,77 +336,167 @@ export class GalleryService {
     return result;
   }
 
-  async findOne(id: string) {
-    if (id.startsWith('cdn-')) {
-      const cdnResources = await this.uploadsService.getCloudinaryResources();
-      const rawId = id.replace(/^cdn-/, '');
-      const found = cdnResources.find((r: any) => r.id === rawId || r.url.includes(rawId));
-      if (found) {
-        const rawCat = found.category || 'General';
-        const lowerCat = rawCat.toLowerCase();
-        const lowerUrl = (found.url || '').toLowerCase();
-        const isOthers = lowerCat === 'others' || lowerCat === 'other' || lowerCat.includes('visual editor') || lowerUrl.includes('/others/');
-        const isAlbum = lowerCat.startsWith('album/') || lowerCat === 'album' || lowerUrl.includes('/album/');
-        let albumName = rawCat;
-        let directory = rawCat;
-        let eventType = rawCat;
+  private async getAllGalleryAssetKeys(): Promise<Set<string>> {
+    const keys = new Set<string>();
+    const addUrl = (rawUrl: unknown) => {
+      if (typeof rawUrl !== 'string' || !rawUrl.trim()) return;
+      const rel = normalizeRelativeAssetPath(rawUrl);
+      const canon = getCanonicalAssetKey(rawUrl);
+      if (rel) keys.add(rel);
+      if (canon) keys.add(canon);
+    };
 
-        if (isOthers) {
-          albumName = 'Others';
-          directory = 'Others';
-          eventType = 'Others';
-        } else if (lowerCat === 'home' || lowerUrl.includes('/settings/home')) {
-          directory = 'Settings/Home';
-          eventType = 'Home';
-          albumName = 'Home';
-        } else if (lowerCat === 'popupbanner' || lowerUrl.includes('popup')) {
-          directory = 'Others';
-          eventType = 'Others';
-          albumName = 'Others';
-        } else if (lowerCat === 'news' || lowerUrl.includes('/press')) {
-          directory = 'PressRelease';
-          eventType = 'PressRelease';
-          albumName = 'PressRelease';
-        } else if (lowerCat === 'student' || lowerUrl.includes('/student/')) {
-          directory = 'Student';
-          eventType = 'Student';
-          albumName = 'Student';
-        } else if (lowerCat === 'staff' || lowerUrl.includes('/staff/')) {
-          directory = 'Staff';
-          eventType = 'Staff';
-          albumName = 'Staff';
-        } else if (lowerCat === 'videos' || lowerUrl.includes('/videos/')) {
-          directory = 'Videos';
-          eventType = 'Videos';
-          albumName = 'Videos';
-        } else if (lowerCat.startsWith('documents') || lowerUrl.includes('/documents/')) {
-          directory = lowerCat.includes('admission') ? 'Documents/Admission' : 'Documents/General';
-          eventType = 'Documents';
-          albumName = 'Documents';
-        } else if (isAlbum) {
-          directory = lowerCat.startsWith('album/') ? rawCat : `Album/${rawCat}`;
-          albumName = lowerCat.startsWith('album/') ? rawCat.slice('album/'.length) : rawCat;
-          eventType = albumName;
-        }
+    if (typeof (this.galleryRepository as any).findAllFileUrls === 'function') {
+      const urls = await this.galleryRepository.findAllFileUrls();
+      for (const u of urls) {
+        addUrl(u);
+      }
+      return keys;
+    }
 
-        return {
-          _id: id,
-          id,
-          eventName: found.title || (isOthers ? 'Others Asset' : 'Cloudinary Asset'),
-          album: albumName,
-          eventType,
-          directory,
-          fileUrl: [found.url],
-          mimeType: (found as any).mimeType || (found.format === 'pdf' ? 'application/pdf' : found.resourceType === 'video' ? `video/${found.format || 'mp4'}` : `image/${found.format || 'jpeg'}`),
-          isCdnResource: true,
-        };
+    const fallback = await this.galleryRepository.findAll({ page: 1, limit: 1000 });
+    const docs = fallback.items || (fallback as any).data || [];
+    for (const doc of docs) {
+      const fileUrls = Array.isArray((doc as any).fileUrl)
+        ? (doc as any).fileUrl
+        : typeof (doc as any).fileUrl === 'string'
+          ? [(doc as any).fileUrl]
+          : [];
+      for (const u of fileUrls) {
+        addUrl(u);
       }
     }
+    return keys;
+  }
+
+  private async findAbandonedCloudinaryAssets(params: {
+    page: number;
+    limit: number;
+    search: string;
+    eventType?: string;
+    sortBy: string;
+    sortOrder: 'asc' | 'desc';
+  }) {
+    const { page, limit, search, eventType, sortBy, sortOrder } = params;
+    const cacheKey = `gallery_abandon_${page}_${limit}_${eventType || 'all'}_${search}_${sortBy}_${sortOrder}`;
+    try {
+      const cached = await this.cacheManager.get(cacheKey);
+      if (cached) return cached;
+    } catch {
+      // ignore
+    }
+
+    const [cdnResources, galleryKeys] = await Promise.all([
+      this.uploadsService.getCloudinaryResources(),
+      this.getAllGalleryAssetKeys(),
+    ]);
+
+    const seenKeys = new Set<string>();
+    let abandoned = (Array.isArray(cdnResources) ? cdnResources : [])
+      .filter((res: any) => {
+        const resUrl = typeof res?.url === 'string' ? res.url : '';
+        if (!resUrl) return false;
+        const rel = normalizeRelativeAssetPath(resUrl);
+        const canon = getCanonicalAssetKey(resUrl);
+        if ((rel && galleryKeys.has(rel)) || (canon && galleryKeys.has(canon))) {
+          return false;
+        }
+        const dedupKey = rel || canon || resUrl;
+        if (seenKeys.has(dedupKey)) return false;
+        seenKeys.add(dedupKey);
+        return true;
+      })
+      .map((res: any) => {
+        const rawDir = String(res.directory || res.category || 'Others').trim();
+        const eventTypeLabel = rawDir
+          ? rawDir.toLowerCase() === 'pdfs'
+            ? 'PDFs'
+            : rawDir.charAt(0).toUpperCase() + rawDir.slice(1)
+          : 'Others';
+        const assetId = `cdn-${res.url || res.id}`;
+        return {
+          id: assetId,
+          _id: assetId,
+          cloudinaryPublicId: res.id,
+          eventName: res.title || 'Cloudinary Asset',
+          eventType: eventTypeLabel,
+          fileUrl: [res.url],
+          isPublished: false,
+          isAbandoned: true,
+          source: 'cloudinary',
+          resourceType: res.resourceType,
+          format: res.format,
+          bytes: res.bytes,
+          createdAt: res.createdAt || null,
+          updatedAt: res.createdAt || null,
+        };
+      });
+
+    if (eventType) {
+      const targetType = eventType.toLowerCase();
+      abandoned = abandoned.filter(
+        (item) => String(item.eventType || '').toLowerCase() === targetType,
+      );
+    }
+
+    if (search) {
+      const q = search.toLowerCase();
+      abandoned = abandoned.filter(
+        (item) =>
+          String(item.eventName || '').toLowerCase().includes(q) ||
+          String(item.eventType || '').toLowerCase().includes(q) ||
+          String(item.cloudinaryPublicId || '').toLowerCase().includes(q) ||
+          String(item.fileUrl?.[0] || '').toLowerCase().includes(q),
+      );
+    }
+
+    const dir = sortOrder === 'asc' ? 1 : -1;
+    abandoned.sort((a: any, b: any) => {
+      let cmp = 0;
+      if (sortBy === 'eventName' || sortBy === 'eventType') {
+        cmp = String(a[sortBy] || '').localeCompare(String(b[sortBy] || '')) * dir;
+      } else if (sortBy === 'bytes') {
+        cmp = ((Number(a.bytes) || 0) - (Number(b.bytes) || 0)) * dir;
+      } else {
+        const timeA = a.createdAt ? new Date(a.createdAt).getTime() : 0;
+        const timeB = b.createdAt ? new Date(b.createdAt).getTime() : 0;
+        cmp = (timeA - timeB) * dir;
+      }
+      if (cmp !== 0) return cmp;
+      return String(a.id || '').localeCompare(String(b.id || '')) * dir;
+    });
+
+    const total = abandoned.length;
+    const totalPages = Math.ceil(total / limit) || 1;
+    const safePage = Math.min(page, totalPages);
+    const start = (safePage - 1) * limit;
+    const items = abandoned.slice(start, start + limit);
+
+    const result = {
+      items,
+      total,
+      page: safePage,
+      limit,
+      totalPages,
+      hasNextPage: safePage < totalPages,
+      hasPrevPage: safePage > 1,
+    };
+
+    try {
+      this.cacheKeys.add(cacheKey);
+      await this.cacheManager.set(cacheKey, result, 60 * 1000);
+    } catch {
+      // ignore
+    }
+
+    return result;
+  }
+
+  async findOne(id: string) {
     const item = await this.galleryRepository.findById(id);
     if (item) {
-      const doc = (item as any).toObject ? (item as any).toObject() : item;
-      doc.directory = inferDirectoryFromItem(doc.directory, doc.fileUrl, doc.album, doc.eventType);
-      doc.album = extractAlbumName(doc.album, doc.directory, doc.eventType);
+      const doc = (item as any).toObject ? (item as any).toObject() : { ...item };
+      doc.isPublished = doc.isPublished !== false;
       return doc;
     }
     return item;
@@ -404,43 +504,25 @@ export class GalleryService {
 
   async update(id: string, updateGalleryDto: UpdateGalleryDto) {
     try {
-      if (updateGalleryDto.eventName) {
-        updateGalleryDto.eventName = formatPrettyEventName(updateGalleryDto.eventName);
+      const { source, fromGallery, album, mimeType, deletedAt, directory, ...rawDto } =
+        updateGalleryDto as Record<string, any>;
+      const payload: Record<string, any> = { ...rawDto };
+
+      if (payload.eventName) {
+        payload.eventName = formatPrettyEventName(payload.eventName);
       }
-      if (!updateGalleryDto.album && (updateGalleryDto.directory || updateGalleryDto.eventType)) {
-        updateGalleryDto.album = extractAlbumName(undefined, updateGalleryDto.directory, updateGalleryDto.eventType);
-      }
-      if (updateGalleryDto.album && (!updateGalleryDto.directory || updateGalleryDto.directory === '/album/General')) {
-        const alb = updateGalleryDto.album;
-        updateGalleryDto.directory = alb.toLowerCase() === 'others' ? 'Others' : `Album/${alb}`;
-      }
-      if (Array.isArray(updateGalleryDto.fileUrl)) {
-        updateGalleryDto.fileUrl = updateGalleryDto.fileUrl.map(u => cleanAssetPath(u));
-      }
-      if ((updateGalleryDto as any).url) {
-        (updateGalleryDto as any).url = cleanAssetPath((updateGalleryDto as any).url);
-      }
-      if (id.startsWith('cdn-')) {
-        // Upsert into MongoDB so updates/metadata changes persist
-        const rawAlbum = updateGalleryDto.album || extractAlbumName(undefined, updateGalleryDto.directory, updateGalleryDto.eventType);
-        const isOthers = rawAlbum.toLowerCase() === 'others' || (updateGalleryDto.eventType || '').toLowerCase().includes('visual editor');
-        const defaultDir = isOthers ? 'Others' : `Album/${rawAlbum}`;
-        const created = await this.galleryRepository.create({
-          eventName: updateGalleryDto.eventName || (isOthers ? 'Others Asset' : 'Cloudinary Asset'),
-          album: isOthers ? 'Others' : rawAlbum,
-          eventType: isOthers ? 'Others' : (updateGalleryDto.eventType || rawAlbum),
-          directory: updateGalleryDto.directory || defaultDir,
-          fileUrl: updateGalleryDto.fileUrl || [],
-          mimeType: updateGalleryDto.mimeType,
-        });
-        return created;
+
+      if (Array.isArray(payload.fileUrl)) {
+        payload.fileUrl = Array.from(
+          new Set(payload.fileUrl.map((u: string) => cleanAssetPath(u)).filter(Boolean)),
+        );
       }
 
       try {
-        if (updateGalleryDto.fileUrl && Array.isArray(updateGalleryDto.fileUrl)) {
+        if (Array.isArray(payload.fileUrl)) {
           const existing = await this.galleryRepository.findById(id);
           if (existing && Array.isArray(existing.fileUrl)) {
-            const newUrls = new Set(updateGalleryDto.fileUrl);
+            const newUrls = new Set(payload.fileUrl);
             const removedUrls = existing.fileUrl.filter((url) => !newUrls.has(url));
             for (const url of removedUrls) {
               await this.uploadsService.deleteFileByUrl(url, true);
@@ -451,8 +533,7 @@ export class GalleryService {
         this.logger.warn(`Could not perform Cloudinary cleanup on update for ${id}: ${err}`);
       }
 
-      const updated = await this.galleryRepository.update(id, updateGalleryDto);
-      return updated;
+      return await this.galleryRepository.update(id, payload);
     } finally {
       await this.invalidateGalleryCache();
     }
@@ -460,25 +541,34 @@ export class GalleryService {
 
   async remove(id: string) {
     try {
-      // If id is a cdn- ID or direct Cloudinary key/URL
       if (id.startsWith('cdn-') || id.includes('http') || id.includes('/')) {
-        let targetUrl = id.replace(/^cdn-/, '');
-        const filename = targetUrl.split('/').pop() || '';
-
-        // Check if DB record exists for this item
+        const targetUrl = id.replace(/^cdn-/, '');
+        const targetRel = normalizeRelativeAssetPath(targetUrl);
+        const targetCanon = getCanonicalAssetKey(targetUrl);
+        const filename = targetUrl.split('/').pop()?.split('?')[0] || '';
         const searchConditions: any[] = [{ fileUrl: targetUrl }, { fileUrl: `/${targetUrl}` }];
         if (filename) {
-          searchConditions.push({ fileUrl: { $regex: filename, $options: 'i' } });
+          searchConditions.push({
+            fileUrl: { $regex: filename.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), $options: 'i' },
+          });
         }
 
         const existing = await this.galleryRepository.findAll(
-          { page: 1, limit: 10 },
+          { page: 1, limit: 20 },
           [],
           { $or: searchConditions },
         );
         const items = existing.items || (existing as any).data || [];
 
         for (const doc of items) {
+          const docUrls: string[] = Array.isArray((doc as any).fileUrl) ? (doc as any).fileUrl : [];
+          const hasExactMatch = docUrls.some((u) => {
+            const rel = normalizeRelativeAssetPath(u);
+            const canon = getCanonicalAssetKey(u);
+            return (targetRel && rel === targetRel) || (targetCanon && canon === targetCanon);
+          });
+          if (!hasExactMatch) continue;
+
           const docId = (doc as any)._id || (doc as any).id;
           if (docId) {
             try {
@@ -487,17 +577,14 @@ export class GalleryService {
           }
         }
 
-        // Delete directly from Cloudinary CDN storage (skip duplicate gallery cleanup)
-        await this.uploadsService.deleteFileByUrl(targetUrl, true);
-        return { deleted: true, id };
+        const deleted = await this.uploadsService.deleteFileByUrl(targetUrl, true);
+        return { deleted, id };
       }
 
-      // Standard MongoDB ObjectId / publicId removal
       try {
         const existing = await this.galleryRepository.findById(id);
         if (existing && Array.isArray(existing.fileUrl)) {
           for (const url of existing.fileUrl) {
-            // Pass skipGalleryCleanup = true so uploadsService does NOT delete the document before we do!
             await this.uploadsService.deleteFileByUrl(url, true);
           }
         }
@@ -506,19 +593,19 @@ export class GalleryService {
       }
 
       try {
-        const deleted = await this.galleryRepository.delete(id);
-        return deleted;
+        return await this.galleryRepository.delete(id);
       } catch (err: any) {
-        // If it was already deleted concurrently or by another process, treat as success
-        if (err?.status === 404 || err?.name === 'NotFoundException' || String(err?.message || '').includes('not found')) {
+        if (
+          err?.status === 404 ||
+          err?.name === 'NotFoundException' ||
+          String(err?.message || '').includes('not found')
+        ) {
           return { deleted: true, id };
         }
         throw err;
       }
     } finally {
-      // ALWAYS invalidate related gallery and uploads caches on ANY delete!
       await this.invalidateGalleryCache();
     }
   }
 }
-

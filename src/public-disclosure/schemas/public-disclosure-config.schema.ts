@@ -5,19 +5,16 @@ export type PublicDisclosureConfigDocument = PublicDisclosureConfig & Document;
 
 @Schema({ timestamps: true })
 export class PublicDisclosureConfig {
-  @Prop({ default: '330833' })
+  @Prop({ default: '' })
   affiliationNo!: string;
 
-  @Prop({ default: '65830' })
+  @Prop({ default: '' })
   schoolCode!: string;
 
-  @Prop({ default: true })
+  @Prop({ default: false })
   showNotice!: boolean;
 
-  @Prop({
-    default:
-      "Fields marked [Enter details] and document links are awaiting the school's verified information.",
-  })
+  @Prop({ default: '' })
   complianceNote!: string;
 }
 

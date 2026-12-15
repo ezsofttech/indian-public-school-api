@@ -6,6 +6,10 @@ import {
   formatFileSizeErrorMessage,
   toRelativeMediaPath,
   getCloudinaryRootFolder,
+  getCloudinaryAssetsPrefix,
+  getUploadExtensionDirectory,
+  resolveCloudinaryExtensionFolder,
+  UPLOAD_EXTENSION_DIRECTORIES,
   validateUploadFileSize,
 } from '../utils';
 import { MulterFile } from '../../common/interfaces/multer.interface';
@@ -52,31 +56,22 @@ export class CloudinaryStorageStrategy implements IStorageStrategy {
   }
 
   async uploadFile(file: MulterFile, folder?: string): Promise<UploadResult> {
-    const rootFolder = getCloudinaryRootFolder(this.configService);
-    let resolvedFolder = folder ? folder.trim().replace(/^\/+|\/+$/g, '') : '';
-    const rootEndsWithAssets = rootFolder.toLowerCase().endsWith('/assets');
-
-    if (!resolvedFolder) {
-      resolvedFolder = rootEndsWithAssets ? rootFolder : `${rootFolder}/assets`;
-    } else if (!resolvedFolder.toLowerCase().startsWith(rootFolder.toLowerCase())) {
-      if (rootEndsWithAssets && resolvedFolder.toLowerCase().startsWith('assets/')) {
-        const subFolder = resolvedFolder.slice(7).replace(/^\/+/, '');
-        resolvedFolder = subFolder ? `${rootFolder}/${subFolder}` : rootFolder;
-      } else {
-        resolvedFolder = `${rootFolder}/${resolvedFolder}`;
-      }
-    }
     if (!file || !file.buffer || file.buffer.length === 0) {
       throw new BadRequestException('Empty file or missing file buffer provided');
     }
 
-    validateUploadFileSize(file, resolvedFolder);
+    const { directory: extDirectory, folder: resolvedFolder } = resolveCloudinaryExtensionFolder(
+      file,
+      this.configService,
+    );
 
-    const isPdf =
-      file.mimetype === 'application/pdf' ||
-      file.originalname.toLowerCase().endsWith('.pdf');
-    const isVideo = file.mimetype.startsWith('video/');
-    const isMedia = file.mimetype.startsWith('image/') || isVideo;
+    // Enforce upload size limits using caller hint (e.g. Student/Staff 500 KB avatar rule) or resolved folder
+    validateUploadFileSize(file, folder || resolvedFolder);
+
+    const isPdf = extDirectory === 'pdfs';
+    const isVideo = extDirectory === 'videos';
+    const isAudio = extDirectory === 'audios';
+    const isImage = extDirectory === 'images';
 
     const doUpload = async (resourceType: 'image' | 'video' | 'raw' | 'auto'): Promise<UploadResult> => {
       const { cloudName, apiKey, apiSecret } = this.getCredentials();
@@ -138,7 +133,8 @@ export class CloudinaryStorageStrategy implements IStorageStrategy {
       };
     };
 
-    const initialType = isVideo ? 'video' : isPdf || isMedia ? 'image' : 'raw';
+    const initialType: 'image' | 'video' | 'raw' =
+      isVideo || isAudio ? 'video' : isPdf || isImage ? 'image' : 'raw';
     try {
       return await doUpload(initialType);
     } catch (err: any) {
@@ -146,8 +142,8 @@ export class CloudinaryStorageStrategy implements IStorageStrategy {
         await new Promise((res) => setTimeout(res, 1500));
         return await doUpload(initialType);
       }
-      if (initialType === 'image') {
-        this.logger.warn(`Cloudinary 'image' upload failed for ${file.originalname}, falling back to 'raw'...`);
+      if (initialType === 'image' || isAudio) {
+        this.logger.warn(`Cloudinary '${initialType}' upload failed for ${file.originalname}, falling back to 'raw'...`);
         return await doUpload('raw');
       }
       throw err;
@@ -164,59 +160,122 @@ export class CloudinaryStorageStrategy implements IStorageStrategy {
       }
 
       let cleanKey = decodeURIComponent(key).trim();
-      if (cleanKey.includes('/upload/')) {
+      const hadUploadSegment = cleanKey.includes('/upload/');
+      if (hadUploadSegment) {
         cleanKey = cleanKey.split('/upload/')[1] || cleanKey;
       }
+      if (hadUploadSegment) {
+        cleanKey = cleanKey.replace(
+          /^(?:(?:[a-z]{1,3}_[a-zA-Z0-9_.:-]+(?:,[a-z]{1,3}_[a-zA-Z0-9_.:-]+)*)\/)+/i,
+          '',
+        );
+      }
       cleanKey = cleanKey
-        .replace(/^(?:(?:[a-z]{1,4}_[a-zA-Z0-9_.-]+(?:,[a-z]{1,4}_[a-zA-Z0-9_.-]+)*)\/)+/i, '')
         .replace(/^v\d+\//i, '')
         .split('?')[0]
         .split('#')[0]
         .replace(/^\/+/, '');
 
-      const rootFolder = getCloudinaryRootFolder(this.configService);
-      const rootClean = rootFolder.replace(/^\/+|\/+$/g, '');
-      const strippedClean = rootClean
-        ? cleanKey.replace(new RegExp(`^${rootClean.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\/`, 'i'), '')
+      if (!cleanKey) {
+        return false;
+      }
+
+      const rootClean = getCloudinaryRootFolder(this.configService).replace(/^\/+|\/+$/g, '');
+      const assetsPrefix = getCloudinaryAssetsPrefix(this.configService).replace(/^\/+|\/+$/g, '');
+
+      const escapedRoot = rootClean.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const strippedFromRoot = rootClean
+        ? cleanKey.replace(new RegExp(`^${escapedRoot}\\/`, 'i'), '')
         : cleanKey;
+      const strippedFromAssets = strippedFromRoot.replace(/^assets\//i, '').replace(/^\/+/, '');
 
-      const candidates = Array.from(new Set([
-        cleanKey,
-        cleanKey.replace(/\.[a-zA-Z0-9]+$/, ''),
-        rootClean ? `${rootClean}/${strippedClean}`.replace(/\/+/g, '/') : cleanKey,
-        rootClean ? `${rootClean}/${strippedClean}`.replace(/\/+/g, '/').replace(/\.[a-zA-Z0-9]+$/, '') : cleanKey,
-        strippedClean,
-        strippedClean.replace(/\.[a-zA-Z0-9]+$/, ''),
-      ])).filter(Boolean);
+      const withExtCandidates = Array.from(
+        new Set(
+          [
+            cleanKey,
+            assetsPrefix && strippedFromAssets ? `${assetsPrefix}/${strippedFromAssets}` : '',
+            rootClean && strippedFromRoot ? `${rootClean}/${strippedFromRoot}` : '',
+            strippedFromAssets,
+          ]
+            .map((v) => v.replace(/\/+/g, '/').replace(/^\/+|\/+$/g, ''))
+            .filter(Boolean),
+        ),
+      );
 
-      const auth = Buffer.from(`${apiKey}:${apiSecret}`).toString('base64');
-      const hasRawExt = /\.(pdf|docx?|xlsx?|zip|rar|pptx?|txt|csv)$/i.test(cleanKey);
-      const resourceTypes: Array<'raw' | 'image' | 'video'> = hasRawExt
+      const noExtCandidates = Array.from(
+        new Set(
+          withExtCandidates
+            .map((v) => v.replace(/\.[a-zA-Z0-9]{1,8}$/, ''))
+            .filter(Boolean),
+        ),
+      );
+
+      const isRawDocExt = /\.(docx?|xlsx?|zip|rar|7z|pptx?|txt|csv|rtf|odt|ods|odp)$/i.test(cleanKey);
+      const isPdfExt = /\.pdf$/i.test(cleanKey);
+      const isVideoExt = /\.(mp4|webm|mov|avi|mkv|m4v|mp3|wav|ogg|m4a|aac|flac)$/i.test(cleanKey);
+      const resourceTypes: Array<'raw' | 'image' | 'video'> = isRawDocExt
         ? ['raw', 'image', 'video']
-        : ['image', 'video', 'raw'];
+        : isVideoExt
+          ? ['video', 'image', 'raw']
+          : isPdfExt
+            ? ['image', 'raw', 'video']
+            : ['image', 'video', 'raw'];
 
-      for (const candidate of candidates) {
-        for (const rt of resourceTypes) {
+      for (const rt of resourceTypes) {
+        const orderedCandidates =
+          rt === 'raw'
+            ? Array.from(new Set([...withExtCandidates, ...noExtCandidates]))
+            : Array.from(new Set([...noExtCandidates, ...withExtCandidates]));
+
+        for (const candidate of orderedCandidates) {
           try {
+            const timestamp = Math.floor(Date.now() / 1000);
+            const paramsToSign: Record<string, string> = {
+              invalidate: 'true',
+              public_id: candidate,
+              timestamp: String(timestamp),
+            };
+            const signString =
+              Object.keys(paramsToSign)
+                .sort()
+                .map((k) => `${k}=${paramsToSign[k]}`)
+                .join('&') + apiSecret;
+            const signature = crypto.createHash('sha1').update(signString).digest('hex');
+
+            const body = new URLSearchParams({
+              public_id: candidate,
+              api_key: apiKey,
+              timestamp: String(timestamp),
+              signature,
+              invalidate: 'true',
+            });
+
             const endpoint = `https://api.cloudinary.com/v1_1/${cloudName}/${rt}/destroy`;
             const res = await fetch(endpoint, {
               method: 'POST',
               headers: {
-                Authorization: `Basic ${auth}`,
-                'Content-Type': 'application/json',
+                'Content-Type': 'application/x-www-form-urlencoded',
               },
-              body: JSON.stringify({ public_id: candidate }),
+              body: body.toString(),
             });
             const data = await res.json();
             if (data?.result === 'ok' || data?.result === 'deleted') {
               this.logger.log(`Cloudinary asset destroyed: [${cloudName}] ${candidate} (${rt})`);
               return true;
             }
-          } catch {
-            // continue
+            if (data?.error) {
+              this.logger.warn(
+                `Cloudinary destroy error for [${cloudName}] ${candidate} (${rt}): ${data.error.message || JSON.stringify(data.error)}`,
+              );
+            }
+          } catch (err: any) {
+            this.logger.warn(
+              `Cloudinary destroy request failed for [${cloudName}] ${candidate} (${rt}): ${err?.message || err}`,
+            );
           }
         }
       }
+      this.logger.warn(`Cloudinary asset not found for deletion: [${cloudName}] ${cleanKey}`);
       return false;
     } catch (err) {
       this.logger.error(`Error deleting Cloudinary asset ${key}`, err);
@@ -224,27 +283,43 @@ export class CloudinaryStorageStrategy implements IStorageStrategy {
     }
   }
 
-  async listResources(folder?: string): Promise<Array<{ id: string; url: string; title: string; category: string; resourceType: string; format: string; createdAt?: string }>> {
+  async listResources(
+    folder?: string,
+    forceRefresh = false,
+  ): Promise<
+    Array<{
+      id: string;
+      url: string;
+      title: string;
+      category: string;
+      directory: string;
+      resourceType: string;
+      format: string;
+      bytes: number;
+      createdAt?: string;
+    }>
+  > {
     const rootFolder = getCloudinaryRootFolder(this.configService);
-    let targetFolder = folder ? folder.trim().replace(/^\/+|\/+$/g, '') : '';
-    const rootEndsWithAssets = rootFolder.toLowerCase().endsWith('/assets');
+    const assetsPrefix = getCloudinaryAssetsPrefix(this.configService);
+    const rawFolder = folder ? folder.trim().replace(/^\/+|\/+$/g, '') : '';
 
-    if (!targetFolder) {
-      targetFolder = rootFolder;
-    } else if (!targetFolder.toLowerCase().startsWith(rootFolder.toLowerCase())) {
-      if (rootEndsWithAssets && targetFolder.toLowerCase().startsWith('assets/')) {
-        const subFolder = targetFolder.slice(7).replace(/^\/+/, '');
-        targetFolder = subFolder ? `${rootFolder}/${subFolder}` : rootFolder;
-      } else {
-        targetFolder = `${rootFolder}/${targetFolder}`;
-      }
+    let targetFolder: string;
+    if (!rawFolder) {
+      targetFolder = rootFolder || assetsPrefix;
+    } else if (rootFolder && rawFolder.toLowerCase().startsWith(rootFolder.toLowerCase())) {
+      targetFolder = rawFolder;
+    } else if (rawFolder.toLowerCase().startsWith('assets/')) {
+      const sub = rawFolder.slice('assets/'.length).replace(/^\/+/, '');
+      targetFolder = sub ? `${assetsPrefix}/${sub}` : assetsPrefix;
+    } else {
+      targetFolder = `${assetsPrefix}/${rawFolder}`;
     }
     const cacheKey = targetFolder || '__ALL__';
     const cached = this.cache.get(cacheKey);
     const now = Date.now();
 
-    // Serve cached data if within TTL
-    if (cached && (now - cached.timestamp < this.CACHE_TTL_MS)) {
+    // Serve cached data if within TTL unless forced refresh
+    if (!forceRefresh && cached && now - cached.timestamp < this.CACHE_TTL_MS) {
       return cached.data;
     }
 
@@ -327,22 +402,31 @@ export class CloudinaryStorageStrategy implements IStorageStrategy {
         }
         const pubId = r.public_id || '';
         const parts = pubId.split('/');
-        const configuredRoot = getCloudinaryRootFolder(this.configService);
-        const rootParts = configuredRoot.toLowerCase().split('/').filter(Boolean);
-        const cleanParts = parts.slice(0, -1).filter((p: string) => {
-          const lower = p.toLowerCase();
-          return !rootParts.includes(lower) && lower !== 'assets';
-        });
-
-        const category = cleanParts.length > 0 ? cleanParts.join('/') : 'General';
+        const filenamePart = parts[parts.length - 1] || 'Cloudinary Asset';
+        const folderSegment = (parts.length >= 2 ? parts[parts.length - 2] : '').toLowerCase();
+        const isKnownExtDir = (UPLOAD_EXTENSION_DIRECTORIES as readonly string[]).includes(folderSegment);
+        const derivedDir = isKnownExtDir
+          ? folderSegment
+          : getUploadExtensionDirectory(
+              assetUrl || `${filenamePart}${r.format ? `.${r.format}` : ''}`,
+              isPdf
+                ? 'application/pdf'
+                : r.resource_type === 'video'
+                  ? `video/${r.format || 'mp4'}`
+                  : r.resource_type === 'image'
+                    ? `image/${r.format || 'jpeg'}`
+                    : undefined,
+            );
 
         return {
           id: pubId || r.asset_id,
           url: assetUrl,
-          title: parts.pop() || 'Cloudinary Asset',
-          category,
+          title: filenamePart,
+          category: derivedDir,
+          directory: derivedDir,
           resourceType: r.resource_type || 'image',
           format: r.format || '',
+          bytes: typeof r.bytes === 'number' ? r.bytes : 0,
           createdAt: r.created_at || undefined,
         };
       });
@@ -367,12 +451,12 @@ export class CloudinaryStorageStrategy implements IStorageStrategy {
     }
   }
 
-  async getUsage(): Promise<any> {
+  async getUsage(forceRefresh = false): Promise<any> {
     const cacheKey = '__CLOUDINARY_USAGE__';
     const cached = this.cache.get(cacheKey);
     const now = Date.now();
 
-    if (cached && (now - cached.timestamp < this.CACHE_TTL_MS)) {
+    if (!forceRefresh && cached && now - cached.timestamp < this.CACHE_TTL_MS) {
       return cached.data;
     }
 

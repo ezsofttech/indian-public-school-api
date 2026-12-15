@@ -1,7 +1,6 @@
-require('dotenv/config');
-
 const fs = require('fs');
 const path = require('path');
+require('dotenv').config({ path: path.resolve(__dirname, '../.env') });
 const { v2: cloudinary } = require('cloudinary');
 
 const cloudName = process.env.CLOUDINARY_CLOUD_NAME;
@@ -19,8 +18,15 @@ cloudinary.config({
   api_secret: apiSecret,
 });
 
-const rootFolder = (process.env.CLOUDINARY_ROOT_FOLDER || 'ips-education/assets').replace(/^\/+|\/+$/g, '');
-const localAssetsDir = path.join(process.cwd(), 'public', 'assets');
+const rawRootFolder = (process.env.CLOUDINARY_ROOT_FOLDER || '')
+  .trim()
+  .replace(/^\/+|\/+$/g, '');
+const rootFolder = !rawRootFolder
+  ? 'assets'
+  : rawRootFolder.toLowerCase().endsWith('/assets')
+    ? rawRootFolder
+    : `${rawRootFolder}/assets`;
+const localAssetsDir = path.join(path.resolve(__dirname, '..'), 'public', 'assets');
 
 async function getAllCloudinaryResources(prefix) {
   const resources = [];
@@ -30,7 +36,7 @@ async function getAllCloudinaryResources(prefix) {
 
   do {
     let query = cloudinary.search
-      .expression(`folder:${prefix}/*`)
+      .expression(`(folder:${prefix} OR folder:${prefix}/*)`)
       .sort_by('public_id', 'asc')
       .max_results(500);
 

@@ -4,10 +4,8 @@ import {
   UnauthorizedException,
   ForbiddenException,
   NotFoundException,
-  OnModuleInit,
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
-import { ConfigService } from '@nestjs/config';
 import * as bcrypt from 'bcrypt';
 import { UserRepository } from './user.repository';
 import { RegisterDto } from './dto/register.dto';
@@ -16,51 +14,13 @@ import { LoginDto } from './dto/login.dto';
 import { ChangePasswordDto } from './dto/change-password.dto';
 import { PaginationQueryDto } from '../common/dto/pagination-query.dto';
 import { User } from './schemas/user.schema';
-import { generatePublicId } from '../common/utils/public-id';
 
 @Injectable()
-export class AuthService implements OnModuleInit {
+export class AuthService {
   constructor(
     private readonly userRepository: UserRepository,
     private readonly jwtService: JwtService,
-    private readonly configService: ConfigService,
   ) {}
-
-  async onModuleInit() {
-    // Seed or sync default admin
-    const adminEmail = this.configService.get<string>(
-      'DEFAULT_ADMIN_EMAIL',
-      'admin@indianpublicschool.in',
-    );
-    const defaultPassword = this.configService.get<string>(
-      'DEFAULT_ADMIN_PASSWORD',
-      'Admin@123456',
-    );
-    const passwordHash = await bcrypt.hash(defaultPassword, 10);
-    const existingAdmin = await this.userRepository.findByEmail(adminEmail);
-    if (!existingAdmin) {
-      await this.userRepository.create({
-        email: adminEmail,
-        name: 'Super Admin',
-        passwordHash,
-        role: 'Super Admin',
-        allowedModules: ['*'],
-        status: 'ACTIVE',
-      });
-    } else {
-      const adminId = existingAdmin.publicId || String((existingAdmin as any)._id);
-      const updates: any = {
-        passwordHash,
-        role: 'Super Admin',
-        allowedModules: ['*'],
-        status: 'ACTIVE',
-      };
-      if (!existingAdmin.publicId) {
-        updates.publicId = generatePublicId('USR');
-      }
-      await this.userRepository.update(adminId, updates);
-    }
-  }
 
   async register(registerDto: RegisterDto) {
     const existing = await this.userRepository.findByEmail(registerDto.email);

@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
-import { Model } from 'mongoose';
+import { ClientSession, Model } from 'mongoose';
 import { BaseRepository } from '../common/repositories/base.repository';
 import {
   PublicDisclosureSection,
@@ -36,9 +36,19 @@ export class PublicDisclosureRepository extends BaseRepository<PublicDisclosureS
       .exec();
   }
 
-  async updateOrder(id: string, order: number): Promise<void> {
+  async updateOrder(
+    id: string,
+    order: number,
+    session?: ClientSession,
+  ): Promise<void> {
     const isObjectId = /^[0-9a-fA-F]{24}$/.test(id);
     const filter = isObjectId ? { _id: id } : { publicId: id };
-    await this.sectionModel.updateOne(filter, { $set: { order } }).exec();
+    await this.sectionModel
+      .updateOne(
+        filter,
+        { $set: { order } },
+        session ? { session } : undefined,
+      )
+      .exec();
   }
 }

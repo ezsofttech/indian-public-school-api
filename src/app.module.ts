@@ -4,6 +4,7 @@ import { MongooseModule } from '@nestjs/mongoose';
 import configuration from './common/config/configuration';
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
+import { Visitor, VisitorSchema } from './common/schemas/visitor.schema';
 import { AuthModule } from './auth/auth.module';
 import { StudentsModule } from './students/students.module';
 import { StaffModule } from './staff/staff.module';
@@ -44,6 +45,7 @@ import { YouTubeModule } from './youtube/youtube.module';
         connectTimeoutMS: 10000,
       }),
     }),
+    MongooseModule.forFeature([{ name: Visitor.name, schema: VisitorSchema }]),
     AuthModule,
     StudentsModule,
     StaffModule,

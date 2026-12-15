@@ -1,68 +1,17 @@
-import { Injectable, Inject, OnModuleInit } from '@nestjs/common';
+import { Injectable, Inject } from '@nestjs/common';
 import { CACHE_MANAGER } from '@nestjs/cache-manager';
 import type { Cache } from 'cache-manager';
-import * as fs from 'fs';
-import * as path from 'path';
 import { SchoolSettingRepository } from './school-setting.repository';
 import { UpdateSchoolSettingDto } from './dto/update-school-setting.dto';
 import { UpdatePartialSettingDto } from './dto/update-partial-setting.dto';
 import { transformMediaUrlsToRelative } from '../uploads/utils';
 
 @Injectable()
-export class SchoolSettingsService implements OnModuleInit {
+export class SchoolSettingsService {
   constructor(
     private readonly schoolSettingRepository: SchoolSettingRepository,
     @Inject(CACHE_MANAGER) private readonly cacheManager: Cache,
   ) { }
-
-  async onModuleInit() {
-    try {
-      await this.ensureSingleRecord();
-    } catch (err) {
-      console.warn('[SchoolSettingsService.onModuleInit] Warning:', err);
-    }
-  }
-
-  async ensureSingleRecord() {
-    const existing = await this.schoolSettingRepository.findActive();
-    if (existing) {
-      if (existing.key !== 'site_datasource' || existing.status !== 'Active') {
-        await this.schoolSettingRepository.update(existing._id.toString(), {
-          key: 'site_datasource',
-          status: 'Active',
-        });
-      }
-      // Purge any extraneous records to ensure exactly one record exists
-      await this.schoolSettingRepository.purgeExcept(existing._id.toString());
-      return;
-    }
-
-    // Initialize single record if absent by loading the default template
-    let initialValue: any = {};
-    try {
-      const candidates = [
-        path.join(process.cwd(), 'public', 'collections', 'schoolsettings.json'),
-        path.join(process.cwd(), 'public', 'cloud-datasource.json'),
-        path.join(process.cwd(), '..', 'indian-public-school-app', 'public', 'collections', 'schoolsettings.json'),
-      ];
-      for (const p of candidates) {
-        if (fs.existsSync(p)) {
-          initialValue = JSON.parse(fs.readFileSync(p, 'utf8'));
-          break;
-        }
-      }
-    } catch {
-      initialValue = {};
-    }
-
-    await this.schoolSettingRepository.create({
-      key: 'site_datasource',
-      category: 'Content',
-      description: 'Home - Global school configuration, branding, and layout datasource',
-      status: 'Active',
-      value: initialValue,
-    });
-  }
 
   async findAll() {
     const active = await this.findActiveSetting();
@@ -168,7 +117,6 @@ export class SchoolSettingsService implements OnModuleInit {
       popupBanner: { mongoPath: 'value.popupBanner', isHomeSection: false, canonicalKey: 'popupBanner' },
       certified_board: { mongoPath: 'value.certified_board', isHomeSection: false, canonicalKey: 'certified_board' },
       trust_board: { mongoPath: 'value.trust_board', isHomeSection: false, canonicalKey: 'trust_board' },
-      academic_partner: { mongoPath: 'value.academic_partner', isHomeSection: false, canonicalKey: 'academic_partner' },
       aboutUs: { mongoPath: 'value.aboutUs', isHomeSection: false, canonicalKey: 'aboutUs' },
 
       // Home sections
@@ -239,14 +187,30 @@ export class SchoolSettingsService implements OnModuleInit {
 
     const setOps: Record<string, any> = {};
     const touchedKeys: string[] = [];
+    let needsHomeArray = false;
 
     for (const [key, val] of Object.entries(payload)) {
       const sanitizedVal = transformMediaUrlsToRelative(val);
-      const { mongoPath, canonicalKey } = this.resolveSectionPath(key);
+      const { mongoPath, isHomeSection, canonicalKey } = this.resolveSectionPath(key);
+      if (isHomeSection || mongoPath.startsWith('value.home.0.')) {
+        needsHomeArray = true;
+      }
       setOps[mongoPath] = sanitizedVal;
       touchedKeys.push(canonicalKey, key);
       if (['header', 'footer', 'whatsapp', 'popupBanner'].includes(canonicalKey)) {
         setOps[`value.home.0.identity.${canonicalKey}`] = sanitizedVal;
+        needsHomeArray = true;
+      }
+    }
+
+    if (needsHomeArray) {
+      const active = await this.schoolSettingRepository.findActive();
+      const currentVal = active?.value && typeof active.value === 'object' ? active.value : {};
+      if (!Array.isArray(currentVal.home) || currentVal.home.length === 0) {
+        const nextHome = Array.isArray(currentVal.home) && currentVal.home.length > 0 ? currentVal.home : [{}];
+        await this.schoolSettingRepository.updatePartialByKey('site_datasource', {
+          'value.home': nextHome,
+        });
       }
     }
 

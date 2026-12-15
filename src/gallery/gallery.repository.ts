@@ -50,4 +50,19 @@ export class GalleryRepository extends BaseRepository<GalleryDocument> {
       return 0;
     }
   }
+
+  async findAllFileUrls(): Promise<string[]> {
+    const docs = await this.galleryModel.find({}, { fileUrl: 1 }).lean().exec();
+    const urls: string[] = [];
+    for (const doc of docs) {
+      if (Array.isArray(doc.fileUrl)) {
+        for (const u of doc.fileUrl) {
+          if (typeof u === 'string' && u.trim()) {
+            urls.push(u.trim());
+          }
+        }
+      }
+    }
+    return urls;
+  }
 }

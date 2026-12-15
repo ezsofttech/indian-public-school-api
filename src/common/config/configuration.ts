@@ -6,16 +6,16 @@ export default () => {
 
   return {
     nodeEnv: process.env.NODE_ENV ?? 'development',
-    port: parseInt(process.env.PORT ?? '5000', 10),
+    port: parseInt(process.env.PORT ?? '3000', 10),
     apiPrefix: process.env.API_PREFIX ?? 'api',
     mongodbUri: process.env.MONGODB_URI ?? 'mongodb://127.0.0.1:27017/ips_db',
     jwt: {
-      secret: process.env.JWT_SECRET ?? 'super_secret_ips_admin_jwt_token_key_2026',
+      secret: process.env.JWT_SECRET ?? 'super_secret_ips',
       expiresIn: process.env.JWT_EXPIRES_IN ?? '7d',
     },
     admin: {
-      email: process.env.DEFAULT_ADMIN_EMAIL ?? 'admin.ips@gmail.com',
-      password: process.env.DEFAULT_ADMIN_PASSWORD ?? 'Admin@Ips',
+      email: process.env.DEFAULT_ADMIN_EMAIL ?? 'admin.ips@school.com',
+      password: process.env.DEFAULT_ADMIN_PASSWORD ?? 'Admin@123',
     },
     corsOrigins: process.env.CORS_ORIGINS ?? '*',
     cloudinary: {
@@ -37,7 +37,7 @@ export default () => {
 
     // Flat aliases matching exact env variable names directly
     MONGODB_URI: process.env.MONGODB_URI ?? 'mongodb://127.0.0.1:27017/ips_db',
-    JWT_SECRET: process.env.JWT_SECRET ?? 'super_secret_ips_admin_jwt_token_key_2026',
+    JWT_SECRET: process.env.JWT_SECRET ?? 'super_secret_ips',
     JWT_EXPIRES_IN: process.env.JWT_EXPIRES_IN ?? '7d',
     CORS_ORIGINS: process.env.CORS_ORIGINS ?? '*',
     CLOUDINARY_CLOUD_NAME: cloudName,

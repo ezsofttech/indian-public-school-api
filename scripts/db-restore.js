@@ -1,14 +1,13 @@
-require('dotenv/config');
-
 const fs = require('fs');
 const path = require('path');
+require('dotenv').config({ path: path.resolve(__dirname, '../.env') });
 const mongoose = require('mongoose');
 const { Types } = mongoose;
 
 const mongoUri =
   process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/indian-public-school';
 
-const rootDir = process.cwd();
+const rootDir = path.resolve(__dirname, '..');
 const collectionsDir = path.join(rootDir, 'public', 'collections');
 
 function toObjectId(idStr) {
@@ -31,31 +30,52 @@ function toObjectId(idStr) {
 function getMatchQueryFn(colName) {
   switch (colName) {
     case 'users':
-      return (doc, mongoId) => (doc.email ? { email: doc.email } : mongoId ? { _id: mongoId } : { username: doc.username });
-    case 'staff':
-      return (doc, mongoId) => (doc.staffId ? { staffId: doc.staffId } : doc.email ? { email: doc.email } : mongoId ? { _id: mongoId } : { name: doc.name });
+      return (doc, mongoId) => (doc.publicId ? { publicId: doc.publicId } : doc.email ? { email: doc.email } : mongoId ? { _id: mongoId } : { name: doc.name });
+    case 'staffs':
+      return (doc, mongoId) => (doc.publicId ? { publicId: doc.publicId } : doc.employeeId ? { employeeId: doc.employeeId } : doc.email ? { email: doc.email } : mongoId ? { _id: mongoId } : { name: doc.name });
     case 'students':
-      return (doc, mongoId) => (doc.studentId ? { studentId: doc.studentId } : doc.admissionNo ? { admissionNo: doc.admissionNo } : mongoId ? { _id: mongoId } : { name: doc.name });
+      return (doc, mongoId) => (doc.publicId ? { publicId: doc.publicId } : doc.studentId ? { studentId: doc.studentId } : mongoId ? { _id: mongoId } : { name: doc.name });
     case 'galleries':
-      return (doc, mongoId) => (doc.publicId ? { publicId: doc.publicId } : doc.slug ? { slug: doc.slug } : mongoId ? { _id: mongoId } : { title: doc.title });
+      return (doc, mongoId) => (doc.publicId ? { publicId: doc.publicId } : mongoId ? { _id: mongoId } : { eventName: doc.eventName });
     case 'menuitems':
-      return (doc, mongoId) => (doc.menuId ? { menuId: doc.menuId } : mongoId ? { _id: mongoId } : { title: doc.title });
+      return (doc, mongoId) => (doc.menuId ? { menuId: doc.menuId } : doc.publicId ? { publicId: doc.publicId } : mongoId ? { _id: mongoId } : { title: doc.title });
     case 'news':
       return (doc, mongoId) => (doc.publicId ? { publicId: doc.publicId } : mongoId ? { _id: mongoId } : { title: doc.title });
     case 'reviews':
-      return (doc, mongoId) => (doc.publicId ? { publicId: doc.publicId } : mongoId ? { _id: mongoId } : { reviewerName: doc.reviewerName });
+      return (doc, mongoId) => (doc.publicId ? { publicId: doc.publicId } : mongoId ? { _id: mongoId } : { name: doc.name });
     case 'pages':
-      return (doc, mongoId) => (doc.slug ? { slug: doc.slug } : mongoId ? { _id: mongoId } : { title: doc.title });
+      return (doc, mongoId) => (doc.publicId ? { publicId: doc.publicId } : mongoId ? { _id: mongoId } : doc.slug ? { slug: doc.slug } : { title: doc.title });
     case 'careerposts':
-      return (doc, mongoId) => (doc.slug ? { slug: doc.slug } : mongoId ? { _id: mongoId } : { title: doc.title });
+      return (doc, mongoId) => (mongoId ? { _id: mongoId } : { title: doc.title });
     case 'careerapplications':
-      return (doc, mongoId) => (doc.email ? { email: doc.email } : mongoId ? { _id: mongoId } : { applicantName: doc.applicantName });
+      return (doc, mongoId) => (doc.applicationNo ? { applicationNo: doc.applicationNo } : mongoId ? { _id: mongoId } : { email: doc.email, postId: doc.postId });
     case 'inquiries':
-      return (doc, mongoId) => (doc.email ? { email: doc.email, phone: doc.phone } : mongoId ? { _id: mongoId } : { name: doc.name });
+      return (doc, mongoId) => (doc.publicId ? { publicId: doc.publicId } : mongoId ? { _id: mongoId } : { email: doc.email, contact: doc.contact });
+    case 'publicdisclosuresections':
+      return (doc, mongoId) => (doc.publicId ? { publicId: doc.publicId } : doc.sectionKey ? { sectionKey: doc.sectionKey } : mongoId ? { _id: mongoId } : { sectionTitle: doc.sectionTitle });
+    case 'publicdisclosureconfigs':
+      return (_doc, mongoId) => (mongoId ? { _id: mongoId } : {});
     case 'themes':
       return (doc, mongoId) => (doc.slug ? { slug: doc.slug } : mongoId ? { _id: mongoId } : { name: doc.name });
+    case 'notifications':
+      return (doc, mongoId) => (mongoId ? { _id: mongoId } : { type: doc.type, referenceId: doc.referenceId, title: doc.title });
+    case 'visitors':
+      return (doc, mongoId) => (doc.source ? { source: doc.source } : mongoId ? { _id: mongoId } : { ...doc });
     default:
-      return (doc, mongoId) => (mongoId ? { _id: mongoId } : doc.slug ? { slug: doc.slug } : doc.title ? { title: doc.title } : { ...doc });
+      return (doc, mongoId) => (doc.publicId ? { publicId: doc.publicId } : mongoId ? { _id: mongoId } : doc.slug ? { slug: doc.slug } : doc.title ? { title: doc.title } : { ...doc });
+  }
+}
+
+const DATE_FIELDS = ['createdAt', 'updatedAt', 'joinDate', 'dob', 'enrolledAt', 'lastLoginAt'];
+
+function normalizeDates(copy) {
+  for (const field of DATE_FIELDS) {
+    if (copy[field] && typeof copy[field] === 'string') {
+      const parsed = new Date(copy[field]);
+      if (!Number.isNaN(parsed.getTime())) {
+        copy[field] = parsed;
+      }
+    }
   }
 }
 
@@ -79,12 +99,7 @@ async function restoreCollection(database, collectionName, docs, matchQueryFn) {
       } else {
         copy.parentId = null;
       }
-      if (copy.createdAt && typeof copy.createdAt === 'string') {
-        copy.createdAt = new Date(copy.createdAt);
-      }
-      if (copy.updatedAt && typeof copy.updatedAt === 'string') {
-        copy.updatedAt = new Date(copy.updatedAt);
-      }
+      normalizeDates(copy);
       return {
         ...(mongoId ? { _id: mongoId } : {}),
         ...copy,
@@ -108,12 +123,12 @@ async function restoreCollection(database, collectionName, docs, matchQueryFn) {
       if (parentIdObj) copy.parentId = parentIdObj;
     }
 
-    if (copy.createdAt && typeof copy.createdAt === 'string') {
-      copy.createdAt = new Date(copy.createdAt);
+    if (copy.postId) {
+      const postIdObj = toObjectId(copy.postId);
+      if (postIdObj) copy.postId = postIdObj;
     }
-    if (copy.updatedAt && typeof copy.updatedAt === 'string') {
-      copy.updatedAt = new Date(copy.updatedAt);
-    }
+
+    normalizeDates(copy);
 
     const query = matchQueryFn(doc, mongoId);
     const updatePayload = { $set: copy };
@@ -155,7 +170,6 @@ async function main() {
 
       if (colName === 'schoolsettings') {
         const settingsCol = database.collection('schoolsettings');
-        const siteLogo = content.site_logo || content.home?.[0]?.identity?.site_logo;
 
         await settingsCol.updateOne(
           { key: 'site_datasource' },
@@ -164,7 +178,7 @@ async function main() {
               key: 'site_datasource',
               category: 'Content',
               value: content,
-              description: 'Public Indian Public School website datasource',
+              description: 'Public Indian Public School website settings',
               status: 'Active',
               updatedAt: new Date(),
             },
@@ -173,24 +187,7 @@ async function main() {
           { upsert: true }
         );
 
-        if (siteLogo && typeof siteLogo === 'object' && siteLogo.logoUrl) {
-          await settingsCol.updateOne(
-            { key: 'site_logo' },
-            {
-              $set: {
-                key: 'site_logo',
-                category: 'Branding',
-                value: siteLogo,
-                description: 'Official School Header and Footer Logo branding setting',
-                status: 'Active',
-                updatedAt: new Date(),
-              },
-              $setOnInsert: { createdAt: new Date() },
-            },
-            { upsert: true }
-          );
-        }
-        summary['schoolsettings'] = 'Restored site_datasource & site_logo';
+        summary['schoolsettings'] = 'Restored site_datasource';
       } else if (Array.isArray(content) && content.length > 0) {
         const restored = await restoreCollection(
           database,

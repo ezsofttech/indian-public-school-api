@@ -8,6 +8,93 @@ function isObjectId(value: string): boolean {
   return /^[0-9a-fA-F]{24}$/.test(value);
 }
 
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function getNestedFieldValue(
+  doc: unknown,
+  fieldPath: string,
+): unknown {
+  if (!doc || typeof doc !== 'object' || !fieldPath) return undefined;
+  const record = doc as Record<string, unknown>;
+  if (fieldPath in record) return record[fieldPath];
+  return fieldPath.split('.').reduce<unknown>((acc, key) => {
+    if (acc && typeof acc === 'object' && key in (acc as Record<string, unknown>)) {
+      return (acc as Record<string, unknown>)[key];
+    }
+    return undefined;
+  }, record);
+}
+
+function normalizeSearchableText(value: unknown): {
+  cleanLower: string;
+  rawLower: string;
+} {
+  if (value === null || value === undefined) {
+    return { cleanLower: '', rawLower: '' };
+  }
+  const raw = Array.isArray(value) ? value.map(String).join(' ') : String(value);
+  const rawLower = raw.trim().toLowerCase();
+  const cleanLower = raw
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+  return { cleanLower, rawLower };
+}
+
+function computeFieldMatchTier(
+  cleanLower: string,
+  rawLower: string,
+  queryLower: string,
+  wholeWordRegex: RegExp,
+  startsWithWordRegex: RegExp,
+): number {
+  if (cleanLower) {
+    if (cleanLower === queryLower) return 5;
+    if (startsWithWordRegex.test(cleanLower)) return 4;
+    if (cleanLower.startsWith(queryLower)) return 3;
+    if (wholeWordRegex.test(cleanLower)) return 2;
+    if (cleanLower.includes(queryLower)) return 1;
+  }
+  if (rawLower.includes(queryLower)) return 0.5;
+  return 0;
+}
+
+function scoreSearchDocument(
+  doc: unknown,
+  searchableFields: string[],
+  searchQuery: string,
+): number {
+  const queryLower = searchQuery.toLowerCase();
+  const escaped = escapeRegExp(queryLower);
+  const wholeWordRegex = new RegExp(`(?<![a-z0-9])${escaped}(?![a-z0-9])`);
+  const startsWithWordRegex = new RegExp(`^${escaped}(?![a-z0-9])`);
+
+  let bestScore = 0;
+  for (let i = 0; i < searchableFields.length; i++) {
+    const fieldPriority = searchableFields.length - i;
+    const { cleanLower, rawLower } = normalizeSearchableText(
+      getNestedFieldValue(doc, searchableFields[i]),
+    );
+    const tier = computeFieldMatchTier(
+      cleanLower,
+      rawLower,
+      queryLower,
+      wholeWordRegex,
+      startsWithWordRegex,
+    );
+    if (tier > 0) {
+      const score = fieldPriority * 100 + tier * 10;
+      if (score > bestScore) {
+        bestScore = score;
+      }
+    }
+  }
+  return bestScore;
+}
+
 export abstract class BaseRepository<
   T extends Document,
 > implements IBaseRepository<T> {
@@ -50,9 +137,11 @@ export abstract class BaseRepository<
       }
     }
 
+    const trimmedSearch = typeof search === 'string' ? search.trim() : '';
+
     // Add regex search across searchable fields
-    if (search && searchableFields.length > 0) {
-      const searchRegex = new RegExp(search, 'i');
+    if (trimmedSearch && searchableFields.length > 0) {
+      const searchRegex = new RegExp(escapeRegExp(trimmedSearch), 'i');
       const searchConditions = searchableFields.map((field) => ({
         [field]: searchRegex,
       }));
@@ -68,18 +157,44 @@ export abstract class BaseRepository<
 
     const sortDirection =
       String(sortOrder).toLowerCase() === 'asc' || String(sortOrder) === '1' ? 1 : -1;
-    const sortOptions: Record<string, 1 | -1> = { [sortBy]: sortDirection };
+    const sortOptions: Record<string, 1 | -1> =
+      sortBy === '_id'
+        ? { _id: sortDirection }
+        : { [sortBy]: sortDirection, _id: sortDirection };
 
-    const [items, total] = await Promise.all([
-      this.model
+    let items: any[];
+    let total: number;
+
+    if (trimmedSearch && searchableFields.length > 0) {
+      const matchedDocs = await this.model
         .find(finalQuery)
         .sort(sortOptions)
-        .skip(skip)
-        .limit(limitNum)
         .lean()
-        .exec(),
-      this.model.countDocuments(finalQuery).exec(),
-    ]);
+        .exec();
+      total = matchedDocs.length;
+
+      const rankedDocs = matchedDocs
+        .map((doc, index) => ({
+          doc,
+          index,
+          score: scoreSearchDocument(doc, searchableFields, trimmedSearch),
+        }))
+        .sort((a, b) => (b.score !== a.score ? b.score - a.score : a.index - b.index))
+        .map((entry) => entry.doc);
+
+      items = rankedDocs.slice(skip, skip + limitNum);
+    } else {
+      [items, total] = await Promise.all([
+        this.model
+          .find(finalQuery)
+          .sort(sortOptions)
+          .skip(skip)
+          .limit(limitNum)
+          .lean()
+          .exec(),
+        this.model.countDocuments(finalQuery).exec(),
+      ]);
+    }
 
     const totalPages = Math.ceil(total / limitNum) || 1;
 
