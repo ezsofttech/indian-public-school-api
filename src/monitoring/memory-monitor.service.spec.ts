@@ -1,6 +1,11 @@
+jest.mock('@nestjs/passport', () => ({
+  AuthGuard: () => class MockAuthGuard {},
+}));
+
 import { Logger } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { MemoryMonitorService } from './memory-monitor.service';
+import { MonitoringController } from './monitoring.controller';
 
 describe('MemoryMonitorService', () => {
   let service: MemoryMonitorService;
@@ -52,5 +57,30 @@ describe('MemoryMonitorService', () => {
     expect(logSpy).toHaveBeenCalledWith(
       `Memory Usage: ${JSON.stringify(mockSnapshot)}`,
     );
+  });
+
+  it('should include unit MB in MonitoringController.getMemoryUsage()', async () => {
+    const mockSnapshot = {
+      rss: 100,
+      heapTotal: 50,
+      heapUsed: 25,
+      external: 5,
+      arrayBuffers: 1,
+    };
+    const module: TestingModule = await Test.createTestingModule({
+      controllers: [MonitoringController],
+      providers: [
+        {
+          provide: MemoryMonitorService,
+          useValue: { getMemoryUsage: jest.fn().mockReturnValue(mockSnapshot) },
+        },
+      ],
+    }).compile();
+
+    const controller = module.get<MonitoringController>(MonitoringController);
+    expect(controller.getMemoryUsage()).toEqual({
+      unit: 'MB',
+      ...mockSnapshot,
+    });
   });
 });
