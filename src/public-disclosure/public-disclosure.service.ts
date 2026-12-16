@@ -291,9 +291,6 @@ export class PublicDisclosureService {
       }
     }
 
-    // Collect previously referenced file URLs in this section before update
-    const previousUrls = this.extractItemUrls(existingSection.items);
-
     const updateFields: Record<string, any> = {};
     if (dto.sectionKey !== undefined) updateFields.sectionKey = dto.sectionKey.trim().toUpperCase();
     if (dto.sectionTitle !== undefined) updateFields.sectionTitle = dto.sectionTitle.trim();
@@ -323,7 +320,10 @@ export class PublicDisclosureService {
       updateFields.items = serializeItemsSrNo(rawUpdateItems, activeSeqType);
     }
 
-    const newIncomingUrls = dto.items !== undefined ? this.extractItemUrls(updateFields.items) : previousUrls;
+    const newIncomingUrls =
+      dto.items !== undefined
+        ? this.extractItemUrls(updateFields.items)
+        : this.extractItemUrls(existingSection.items);
     const sessionId = dto.sessionId?.trim();
 
     let updatedDoc: any;
@@ -420,31 +420,18 @@ export class PublicDisclosureService {
       throw saveError;
     }
 
-    // REPLACED FILES CLEANUP (after successful commit):
-    // Identify URLs that were removed during this update
-    const removedUrls = previousUrls.filter((url) => !newIncomingUrls.includes(url));
-    for (const oldUrl of removedUrls) {
-      // Confirm that the asset is NOT referenced anywhere else in the entire database
-      const isStillReferenced = await this.isUrlReferencedInDatabase(oldUrl);
-      if (!isStillReferenced) {
-        try {
-          this.logger.log(`Deleting unreferenced replaced asset: ${oldUrl}`);
-          await this.uploadsService.deleteFileByUrl(oldUrl);
-        } catch (cleanupErr: any) {
-          this.logger.warn(`Failed to cleanup replaced asset ${oldUrl}: ${cleanupErr.message}`);
-        }
-      }
-    }
+    // Note: Removed/replaced disclosure URLs are intentionally NOT deleted from Gallery or
+    // Cloudinary storage because disclosure documents are shared from the Media Gallery
+    // and may still be linked across other pages, news, notifications, or disclosure rows.
 
     return updatedDoc;
   }
 
   /**
-   * Delete an entire disclosure section and clean up its exclusive unreferenced files.
+   * Delete a disclosure section without deleting shared Gallery/Cloudinary assets.
    */
   async removeSection(id: string): Promise<{ deleted: boolean; id: string }> {
-    const existing = await this.findOne(id);
-    const sectionUrls = this.extractItemUrls(existing.items);
+    await this.findOne(id);
 
     const isObjectId = /^[0-9a-fA-F]{24}$/.test(id);
     const filter = isObjectId ? { _id: id } : { publicId: id };
@@ -457,17 +444,8 @@ export class PublicDisclosureService {
       }
     });
 
-    // Clean up files that belonged to this section and are not referenced elsewhere
-    for (const url of sectionUrls) {
-      const isReferenced = await this.isUrlReferencedInDatabase(url);
-      if (!isReferenced) {
-        try {
-          await this.uploadsService.deleteFileByUrl(url);
-        } catch (err: any) {
-          this.logger.warn(`Could not delete asset ${url} after section deletion: ${err.message}`);
-        }
-      }
-    }
+    // Note: Assets referenced in the deleted section are intentionally preserved in Gallery
+    // and Cloudinary storage so links elsewhere on the site remain intact.
 
     return { deleted: true, id };
   }
