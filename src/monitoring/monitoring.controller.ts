@@ -4,6 +4,10 @@ import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { MemoryMonitorService } from './memory-monitor.service';
 import type { MemoryUsageSnapshot } from './memory-monitor.service';
 
+export interface MemoryUsageResponse extends MemoryUsageSnapshot {
+  unit: 'MB';
+}
+
 @ApiTags('Monitoring')
 @Controller('v1/monitoring')
 export class MonitoringController {
@@ -13,7 +17,10 @@ export class MonitoringController {
   @ApiBearerAuth('JWT-auth')
   @UseGuards(JwtAuthGuard)
   @ApiOperation({ summary: 'Get current Node.js process memory usage in MB' })
-  getMemoryUsage(): MemoryUsageSnapshot {
-    return this.memoryMonitorService.getMemoryUsage();
+  getMemoryUsage(): MemoryUsageResponse {
+    return {
+      unit: 'MB',
+      ...this.memoryMonitorService.getMemoryUsage(),
+    };
   }
 }
