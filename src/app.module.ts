@@ -24,6 +24,7 @@ import { EventEmitterModule } from '@nestjs/event-emitter';
 import { CacheModule } from '@nestjs/cache-manager';
 import { NotificationsModule } from './notifications/notifications.module';
 import { YouTubeModule } from './youtube/youtube.module';
+import { MonitoringModule } from './monitoring/monitoring.module';
 import {
   createBoundedKeyvStore,
   DEFAULT_CACHE_MAX_BYTES,
@@ -83,6 +84,7 @@ import {
     PublicDisclosureModule,
     NotificationsModule,
     YouTubeModule,
+    MonitoringModule,
   ],
   controllers: [AppController],
   providers: [AppService],

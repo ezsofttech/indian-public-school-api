@@ -1,5 +1,5 @@
 import { NestFactory } from '@nestjs/core';
-import { ValidationPipe, RequestMethod } from '@nestjs/common';
+import { ValidationPipe, RequestMethod, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { NestExpressApplication } from '@nestjs/platform-express';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
@@ -97,5 +97,19 @@ async function bootstrap() {
   await app.listen(port, '0.0.0.0');
   console.log(`Indian Public School API is running on: http://localhost:${port}/api`);
   console.log(`Swagger Documentation is available at: http://localhost:${port}/docs`);
+
+  const logger = new Logger();
+  const memoryMonitor = setInterval(() => {
+    const memory = process.memoryUsage();
+
+    logger.log(
+      `Memory: RSS ${(memory.rss / 1024 / 1024).toFixed(2)} MB | ` +
+        `Heap ${(memory.heapUsed / 1024 / 1024).toFixed(2)} MB | ` +
+        `External ${(memory.external / 1024 / 1024).toFixed(2)} MB`,
+      'MemoryMonitor',
+    );
+  }, 30_000);
+
+  memoryMonitor.unref();
 }
 bootstrap();
