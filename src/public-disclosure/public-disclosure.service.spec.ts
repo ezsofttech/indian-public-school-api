@@ -339,8 +339,8 @@ describe('PublicDisclosureService with Event-Based Fallback', () => {
     });
   });
 
-  describe('Scenario 5: Replacing a file successfully', () => {
-    it('should safely delete the unreferenced old file only after replacement commit', async () => {
+  describe('Scenario 5: Replacing or removing a disclosure file preserves shared Gallery/Cloudinary assets', () => {
+    it('should NOT delete the old file from Gallery/Cloudinary when replacing a row document', async () => {
       const existingSection = {
         _id: '507f1f77bcf86cd799439011',
         publicId: 'DISC-1',
@@ -397,9 +397,53 @@ describe('PublicDisclosureService with Event-Based Fallback', () => {
 
       await service.updateSection('507f1f77bcf86cd799439011', updateDto);
 
-      expect(mockUploadsService.deleteFileByUrl).toHaveBeenCalledWith(
-        '/Documents/Disclosure/old-noc.pdf',
-      );
+      expect(mockUploadsService.deleteFileByUrl).not.toHaveBeenCalled();
+    });
+
+    it('should NOT delete linked Gallery/Cloudinary files when deleting a disclosure row or section', async () => {
+      const existingSection = {
+        _id: '507f1f77bcf86cd799439011',
+        publicId: 'DISC-1',
+        sectionKey: 'DOCS',
+        sectionTitle: 'B. Documents',
+        items: [
+          {
+            srNo: 1,
+            title: 'AFFILIATION',
+            view: { url: '/pdfs/shared-gallery-doc.pdf' },
+          },
+        ],
+      };
+
+      mockSectionModel.findById.mockReturnValue({
+        lean: () => ({ exec: jest.fn().mockResolvedValue(existingSection) }),
+      });
+      mockSectionModel.findOne.mockReturnValue({
+        lean: () => ({ exec: jest.fn().mockResolvedValue(existingSection) }),
+      });
+      mockSectionModel.findOneAndUpdate.mockReturnValue({
+        lean: () => ({
+          exec: jest.fn().mockResolvedValue({
+            ...existingSection,
+            items: [],
+          }),
+        }),
+      });
+      mockSectionModel.countDocuments.mockReturnValue({
+        exec: jest.fn().mockResolvedValue(0),
+      });
+
+      // Delete row by updating section with empty items
+      await service.updateSection('507f1f77bcf86cd799439011', { items: [] });
+      expect(mockUploadsService.deleteFileByUrl).not.toHaveBeenCalled();
+
+      // Delete entire section
+      const removeRes = await service.removeSection('507f1f77bcf86cd799439011');
+      expect(removeRes).toEqual({ deleted: true, id: '507f1f77bcf86cd799439011' });
+      expect(mockSectionModel.deleteOne).toHaveBeenCalledWith({
+        _id: '507f1f77bcf86cd799439011',
+      });
+      expect(mockUploadsService.deleteFileByUrl).not.toHaveBeenCalled();
     });
   });
 
