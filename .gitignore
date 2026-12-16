@@ -61,6 +61,3 @@ public_old/*
 
 # Local Storage Strategy (Local environment only - do not carry to git push)
 src/uploads/strategies/local-storage.strategy.ts
-
-# Documents
-documents/
