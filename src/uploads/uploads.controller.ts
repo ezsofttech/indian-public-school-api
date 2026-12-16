@@ -150,7 +150,7 @@ export class UploadsController {
     return this.uploadsService.findAll(queryDto, eventType);
   }
 
-  @Get('*')
+  @Get('{*path}')
   @ApiOperation({ summary: 'Get asset details by ID' })
   findOne(@Param() params: any, @Req() req: any) {
     const rawPath = req.url ? req.url.split('?')[0] : '';
@@ -160,7 +160,7 @@ export class UploadsController {
 
   @ApiBearerAuth('JWT-auth')
   @UseGuards(JwtAuthGuard)
-  @Delete('*')
+  @Delete('{*path}')
   @ApiOperation({ summary: 'Delete file from cloud/local storage and database' })
   remove(@Param() params: any, @Req() req: any) {
     const rawPath = req.url ? req.url.split('?')[0] : '';

@@ -54,7 +54,7 @@ export class GalleryController {
     return this.galleryService.findAll(queryDto, eventType, 'true');
   }
 
-  @Get('*')
+  @Get('{*path}')
   @ApiOperation({ summary: 'Get gallery item details by ID' })
   findOne(@Param() params: any, @Req() req: any) {
     const rawPath = req.url ? req.url.split('?')[0] : '';
@@ -64,7 +64,7 @@ export class GalleryController {
 
   @ApiBearerAuth('JWT-auth')
   @UseGuards(JwtAuthGuard)
-  @Patch('*')
+  @Patch('{*path}')
   @ApiOperation({ summary: 'Update a gallery entry by ID' })
   update(
     @Body() updateGalleryDto: UpdateGalleryDto,
@@ -78,7 +78,7 @@ export class GalleryController {
 
   @ApiBearerAuth('JWT-auth')
   @UseGuards(JwtAuthGuard)
-  @Delete('*')
+  @Delete('{*path}')
   @ApiOperation({ summary: 'Delete a gallery item by ID' })
   remove(@Param() params: any, @Req() req: any) {
     const rawPath = req.url ? req.url.split('?')[0] : '';

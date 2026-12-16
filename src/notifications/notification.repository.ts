@@ -45,7 +45,7 @@ export class NotificationRepository extends BaseRepository<NotificationDocument>
 
   async markAsRead(id: string): Promise<NotificationDocument | null> {
     return this.notificationModel
-      .findByIdAndUpdate(id, { $set: { isRead: true } }, { new: true })
+      .findByIdAndUpdate(id, { $set: { isRead: true } }, { returnDocument: 'after' })
       .lean()
       .exec() as unknown as NotificationDocument | null;
   }
